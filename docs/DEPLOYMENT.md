@@ -571,7 +571,7 @@ DAILY_QUOTA_PER_TENANT=10000
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ALLOW_PRIVATE_IPS` | Disable SSRF protection: lets `scrape_page`, the other fetch tools and self-hosted providers (SearXNG, degoog) reach private and localhost addresses. In a shared HTTP deployment that means any caller can make the server fetch from your private network. `*.svc.cluster.local` hosts stay blocked even when `true`; in Kubernetes, use the short service name (`http://degoog:4444`). A provider error `ssrf: request blocked` means this setting blocked the host | `false` |
+| `ALLOW_PRIVATE_IPS` | Disable SSRF protection: lets `scrape_page`, the other fetch tools and self-hosted providers (SearXNG, degoog) reach private and localhost addresses. In a shared HTTP deployment that means any caller can make the server fetch from your private network. `*.svc.cluster.local` hosts stay blocked even when `true`; in Kubernetes, use the short service name (`http://degoog:4444`). A provider error `ssrf: request blocked` (degoog: `SSRF protection blocked the DEGOOG_URL host`) means this setting blocked the host | `false` |
 | `ALLOWED_DOMAINS` | Domain whitelist (comma-separated) | — (all allowed) |
 | `CHROME_NO_SANDBOX` | `true` runs the saved-login browsers (`site_login` window, profile scrapes) without Chrome's sandbox. Only for containers that cannot run it. The bundled images set it. Running as root always disables the sandbox | `false` |
 | `CHROME_PATH` | Custom Chrome/Chromium binary path; set to `"disabled"` to turn the browser tier off entirely (no autodetect, no download). `site_login` opens the installed Chrome (then Edge, Chromium) when unset | auto-detect |

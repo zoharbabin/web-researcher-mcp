@@ -1705,7 +1705,7 @@ func TestLoadDegoogProviderMissingURL(t *testing.T) {
 
 func TestLoadDegoogURLValidation(t *testing.T) {
 	rejected := []string{
-		"ftp://h", "localhost:4444", "/relative", "http://", "http://user:pass@h",
+		"ftp://h", "localhost:4444", "/relative", "http://", "http://:4444", "http://[]:4444", "http://user:pass@h",
 		"http://h/?x=1", "http://h/?", "http://h/#f", "http://h/#", "javascript:alert(1)",
 	}
 	for _, raw := range rejected {

@@ -72,9 +72,31 @@ func degoogRawFetch(t *testing.T, base, query, typ string) (int, []degoogTiming)
 	return len(raw.Results), raw.EngineTimings
 }
 
+// degoogEvalAbs returns v when it is an absolute http(s) URL with a host. It
+// does not call the provider's absHTTPURL, so a bug there cannot move the
+// expected value and the mapped value together.
+func degoogEvalAbs(v string) string {
+	v = strings.TrimSpace(v)
+	low := strings.ToLower(v)
+	rest, ok := strings.CutPrefix(low, "https://")
+	if !ok {
+		rest, ok = strings.CutPrefix(low, "http://")
+	}
+	if !ok {
+		return ""
+	}
+	if i := strings.IndexAny(rest, "/?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if rest == "" {
+		return ""
+	}
+	return v
+}
+
 func degoogAbsHTTP(t *testing.T, field, v string) {
 	t.Helper()
-	if absHTTPURL(v) == "" {
+	if degoogEvalAbs(v) == "" {
 		t.Errorf("%s %q is not an absolute http(s) URL", field, v)
 	}
 	if strings.Contains(v, "/api/proxy/") {
@@ -216,6 +238,12 @@ var degoogEvalCases = []degoogEvalCase{
 // that the instance never served cannot hide behind the other two.
 const degoogEvalMinPerType = 2
 
+// degoogEvalMinAvailability is the lowest share of cases per type the
+// instance must serve (scored / (scored + upstream-empty)). Mapping is
+// deterministic, so a scored case is held to 100%; only upstream availability
+// gets a margin.
+const degoogEvalMinAvailability = 0.90
+
 // degoogEvalSafes are the image safe settings tried in order. DuckDuckGo
 // Images has answered ok with 0 rows for one setting and served another.
 var degoogEvalSafes = []string{"", "off", "medium"}
@@ -299,15 +327,14 @@ func degoogStr(row map[string]any, k string) string {
 
 // degoogWantImage is the original URL behind a raw imageUrl or thumbnail: the
 // url= value of a /api/proxy/image path, or the value itself when absolute.
+// It is written apart from the provider's degoogImageURL on purpose.
 func degoogWantImage(v string) string {
-	u, err := url.Parse(strings.TrimSpace(v))
-	if err != nil {
-		return ""
+	v = strings.TrimSpace(v)
+	if path, query, ok := strings.Cut(v, "?"); ok && strings.HasSuffix(path, "/api/proxy/image") {
+		vals, _ := url.ParseQuery(query)
+		return degoogEvalAbs(vals.Get("url"))
 	}
-	if strings.HasSuffix(u.Path, "/api/proxy/image") {
-		return absHTTPURL(u.Query().Get("url"))
-	}
-	return absHTTPURL(v)
+	return degoogEvalAbs(v)
 }
 
 // degoogEvalRequired lists the fields that must be non-empty per type.
@@ -371,15 +398,15 @@ func evalDegoogCase(ctx context.Context, p *DegoogProvider, capt *degoogCapture,
 		}
 		switch c.typ {
 		case "web":
-			if u := absHTTPURL(degoogStr(row, "url")); u != "" {
+			if u := degoogEvalAbs(degoogStr(row, "url")); u != "" {
 				want = append(want, []string{u, degoogStr(row, "title"), snippet})
 			}
 		case "images":
 			if l := degoogWantImage(degoogStr(row, "imageUrl")); l != "" {
-				want = append(want, []string{l, degoogWantImage(degoogStr(row, "thumbnail")), absHTTPURL(degoogStr(row, "url")), degoogStr(row, "title")})
+				want = append(want, []string{l, degoogWantImage(degoogStr(row, "thumbnail")), degoogEvalAbs(degoogStr(row, "url")), degoogStr(row, "title")})
 			}
 		case "news":
-			if u := absHTTPURL(degoogStr(row, "url")); u != "" {
+			if u := degoogEvalAbs(degoogStr(row, "url")); u != "" {
 				want = append(want, []string{u, degoogStr(row, "title"), snippet, degoogStr(row, "source")})
 			}
 		}
@@ -473,17 +500,21 @@ func TestDegoogProviderLiveEval(t *testing.T) {
 	var summary []string
 	for _, typ := range []string{"web", "images", "news"} {
 		tl := perType[typ]
+		scored := tl.passed + tl.failed
 		passed += tl.passed
-		evaluated += tl.passed + tl.failed
-		summary = append(summary, fmt.Sprintf("%s %d/%d (upstream-empty %d)", typ, tl.passed, tl.passed+tl.failed, tl.upstream))
-		if tl.passed+tl.failed < degoogEvalMinPerType {
-			t.Errorf("%s: only %d scored cases, need %d (the instance returned nothing for the rest)", typ, tl.passed+tl.failed, degoogEvalMinPerType)
+		evaluated += scored
+		summary = append(summary, fmt.Sprintf("%s %d/%d scored passed, served %d/%d", typ, tl.passed, scored, scored, scored+tl.upstream))
+		if tl.failed > 0 {
+			t.Errorf("%s: %d scored cases failed; mapping is deterministic, so every scored case must pass", typ, tl.failed)
+		}
+		if scored < degoogEvalMinPerType {
+			t.Errorf("%s: only %d scored cases, need %d (the instance returned nothing for the rest)", typ, scored, degoogEvalMinPerType)
+		}
+		if all := scored + tl.upstream; all > 0 && float64(scored)/float64(all) < degoogEvalMinAvailability {
+			t.Errorf("%s: the instance served %d/%d cases, below the %.0f%% availability gate (check its engines)", typ, scored, all, degoogEvalMinAvailability*100)
 		}
 	}
-	t.Logf("%s\nPass rate per type: %s. Overall %d/%d.\nField fidelity (mapped equals raw): %s", table.String(), strings.Join(summary, ", "), passed, evaluated, fid)
-	if evaluated > 0 && float64(passed)/float64(evaluated) < 0.90 {
-		t.Errorf("pass rate %d/%d is below the 90%% threshold", passed, evaluated)
-	}
+	t.Logf("%s\nPer type: %s. Overall %d/%d scored passed.\nField fidelity (mapped equals raw): %s", table.String(), strings.Join(summary, ", "), passed, evaluated, fid)
 }
 
 // TestDegoogProviderLiveAuth needs an instance with search API-key protection

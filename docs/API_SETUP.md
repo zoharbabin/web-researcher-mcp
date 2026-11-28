@@ -354,7 +354,7 @@ export DEGOOG_URL=http://localhost:4444
 export ALLOW_PRIVATE_IPS=true   # needed for localhost or a private address
 ```
 
-`ALLOW_PRIVATE_IPS=true` also lets `scrape_page` and the other fetch tools reach your private network. In a shared HTTP deployment, put degoog on a public address you control instead, or accept that risk. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `ssrf: request blocked` means this check stopped the request.
+`ALLOW_PRIVATE_IPS=true` also lets `scrape_page` and the other fetch tools reach your private network. In a shared HTTP deployment, put degoog on a public address you control instead, or accept that risk. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `SSRF protection blocked the DEGOOG_URL host` means this check stopped the request.
 
 To use degoog with fallback, add it to routing, for example `SEARCH_ROUTING=degoog,duckduckgo`.
 

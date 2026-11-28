@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
+	"github.com/zoharbabin/web-researcher-mcp/internal/config"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 )
 
 const (
@@ -40,6 +42,7 @@ const (
 type DegoogProvider struct {
 	baseURL string // no trailing slash
 	host    string // hostname of baseURL, redacted from transport errors
+	badURL  bool   // baseURL fails config.ValidDegoogURL
 	apiKey  string // "" => no Authorization header
 	deps    Deps
 }
@@ -48,9 +51,11 @@ var _ Provider = (*DegoogProvider)(nil)
 
 // NewDegoogProvider creates a degoog provider. baseURL is the instance root
 // (for example http://localhost:4444). The API key is sent only as a Bearer
-// token and never appears in errors.
+// token and never appears in errors. An invalid baseURL makes every request
+// fail with an error that names DEGOOG_URL: in STDIO mode a config error does
+// not stop the server.
 func NewDegoogProvider(baseURL, apiKey string, deps Deps) *DegoogProvider {
-	p := &DegoogProvider{baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, deps: deps}
+	p := &DegoogProvider{baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, deps: deps, badURL: !config.ValidDegoogURL(baseURL)}
 	if u, err := url.Parse(p.baseURL); err == nil {
 		p.host = u.Hostname()
 	}
@@ -177,6 +182,9 @@ func (d *DegoogProvider) News(ctx context.Context, params NewsSearchParams) ([]N
 // parameter names are sent: degoog reads any other key that matches an engine
 // id as an engine toggle.
 func (d *DegoogProvider) search(ctx context.Context, q url.Values) (*degoogResponse, error) {
+	if d.badURL {
+		return nil, errDegoogBadURL
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, d.baseURL+"/api/search?"+q.Encode(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("degoog: build request: %w", stripURLError(err))
@@ -217,7 +225,7 @@ func (d *DegoogProvider) search(ctx context.Context, q url.Values) (*degoogRespo
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, degoogMaxBody))
 	if err != nil {
-		return nil, fmt.Errorf("degoog: read response: %w", err)
+		return nil, fmt.Errorf("degoog: read response: %w", degoogTransportCause(err, d.host))
 	}
 	var out degoogResponse
 	if err := json.Unmarshal(body, &out); err != nil {
@@ -310,13 +318,16 @@ func (d *DegoogProvider) safeToken(s string) string {
 	return b.String()
 }
 
-// degoogEngineError is an engine-level outcome. It falls back in the Router
-// but never trips a breaker. Error() is the message alone, so the sentinel's
-// own text never reaches the user.
+// degoogEngineError is an engine-level outcome or a bad DEGOOG_URL. It falls
+// back in the Router but never trips a breaker, so an open breaker never hides
+// the message. Error() is the message alone, so the sentinel's own text never
+// reaches the user.
 type degoogEngineError struct{ msg string }
 
 func (e *degoogEngineError) Error() string { return e.msg }
 func (e *degoogEngineError) Unwrap() error { return circuit.ErrNonTripping }
+
+var errDegoogBadURL = &degoogEngineError{msg: "degoog: DEGOOG_URL is missing or not a valid base URL; set an absolute http(s) URL with a host and no credentials, query, or fragment (for example http://localhost:4444)"}
 
 // degoogTransportCause keeps the cause of a transport error but drops the
 // request URL (the user's query), the dialed address, certificate names and
@@ -327,6 +338,9 @@ func degoogTransportCause(err error, host string) error {
 	err = stripURLError(err)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
+	}
+	if errors.Is(err, scraper.ErrSSRFBlocked) {
+		return errors.New("SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs ALLOW_PRIVATE_IPS=true, and cloud metadata and *.svc.cluster.local hosts are always blocked")
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {
@@ -343,10 +357,41 @@ func degoogTransportCause(err error, host string) error {
 	}
 	// Other errors can still name the host, for example the SSRF-safe
 	// dialer's "no IP addresses found for <host>".
-	if host != "" && strings.Contains(err.Error(), host) {
-		return errors.New(strings.ReplaceAll(err.Error(), host, "the DEGOOG_URL host"))
+	if msg := redactHost(err.Error(), host); msg != err.Error() {
+		return errors.New(msg)
 	}
 	return err
+}
+
+// redactHost replaces each whole-word host in s with "the DEGOOG_URL host".
+// A match inside a longer word (host "h" in "scheme") is left alone.
+func redactHost(s, host string) string {
+	if host == "" {
+		return s
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; ; {
+		k := strings.Index(s[i:], host)
+		if k < 0 {
+			break
+		}
+		i += k
+		j := i + len(host)
+		if (i == 0 || !hostNameByte(s[i-1])) && (j == len(s) || !hostNameByte(s[j])) {
+			b.WriteString(s[last:i])
+			b.WriteString("the DEGOOG_URL host")
+			last, i = j, j
+		} else {
+			i++
+		}
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+func hostNameByte(c byte) bool {
+	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 }
 
 // stripURLError returns the cause of a *url.Error without the request URL.

@@ -3,6 +3,7 @@
 package e2e
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Issue #899: the degoog provider, end to end through the real binary over
@@ -341,6 +343,41 @@ func TestDegoog899_AuthErrorRoutedFallsBack_E2E(t *testing.T) {
 	}
 }
 
+// degoog899RawCount asks the instance directly for the same query, so a live
+// subtest skips only when degoog itself had nothing, never when our mapping
+// dropped every row.
+func degoog899RawCount(t *testing.T, base, query, typ, safeMode string) int {
+	t.Helper()
+	q := url.Values{"q": {query}, "type": {typ}}
+	if safeMode != "" {
+		q.Set("safeMode", safeMode)
+	}
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, strings.TrimRight(base, "/")+"/api/search?"+q.Encode(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := (&http.Client{Timeout: 60 * time.Second}).Do(req)
+	if err != nil {
+		t.Fatalf("raw %s request: %v", typ, err)
+	}
+	defer resp.Body.Close()
+	var raw struct {
+		Results []json.RawMessage `json:"results"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		t.Fatalf("raw %s decode (HTTP %d): %v", typ, resp.StatusCode, err)
+	}
+	return len(raw.Results)
+}
+
+func degoog899AbsHTTP(t *testing.T, field, v string) {
+	t.Helper()
+	u, err := url.Parse(v)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		t.Errorf("%s %q is not an absolute http(s) URL: %v", field, v, err)
+	}
+}
+
 // Runs only when real local instances are given. The fallback target is a
 // local fake SearXNG, so the result never depends on a public engine.
 func TestDegoog899_LiveInstances_E2E(t *testing.T) {
@@ -353,14 +390,58 @@ func TestDegoog899_LiveInstances_E2E(t *testing.T) {
 		h := newProviderHarness(t, degoog899Env(t, "SEARCH_PROVIDER=degoog", "DEGOOG_URL="+live))
 		defer h.shutdown()
 		h.initialize(t)
-		r, body := degoog899Call(t, h, "web_search", map[string]any{"query": "golang context package", "num_results": 5})
-		if r.IsError {
-			t.Fatalf("web_search error: %s", r.Content[0].Text)
-		}
-		u, err := url.Parse(firstField(t, body, "results", "url"))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-			t.Errorf("first url is not absolute http(s): %v %v", u, err)
-		}
+		t.Run("web", func(t *testing.T) {
+			const query = "golang context package"
+			if degoog899RawCount(t, live, query, "web", "") == 0 {
+				t.Skip("the instance returned no raw web rows (upstream engines blocked)")
+			}
+			r, body := degoog899Call(t, h, "web_search", map[string]any{"query": query, "num_results": 5})
+			if r.IsError {
+				t.Fatalf("web_search error: %s", r.Content[0].Text)
+			}
+			degoog899AbsHTTP(t, "first url", firstField(t, body, "results", "url"))
+		})
+		t.Run("images", func(t *testing.T) {
+			const query = "red panda"
+			// DuckDuckGo Images can answer ok with 0 rows for one safe setting
+			// and serve another, so try each (tool value, degoog value).
+			args := map[string]any{"query": query, "num_results": 5}
+			served := false
+			for _, s := range [][2]string{{"", ""}, {"off", "off"}, {"medium", "moderate"}} {
+				if degoog899RawCount(t, live, query, "images", s[1]) > 0 {
+					if s[0] != "" {
+						args["safe"] = s[0]
+					}
+					served = true
+					break
+				}
+			}
+			if !served {
+				t.Skip("the instance returned no raw image rows for any safe setting")
+			}
+			r, body := degoog899Call(t, h, "image_search", args)
+			if r.IsError {
+				t.Fatalf("image_search error: %s", r.Content[0].Text)
+			}
+			degoog899AbsHTTP(t, "first image link", firstField(t, body, "images", "link"))
+			if strings.Contains(r.Content[0].Text, "/api/proxy/") {
+				t.Errorf("image_search returned an instance proxy path: %s", r.Content[0].Text)
+			}
+		})
+		t.Run("news", func(t *testing.T) {
+			const query = "federal reserve interest rates"
+			if degoog899RawCount(t, live, query, "news", "") == 0 {
+				t.Skip("the instance returned no raw news rows (upstream engines blocked)")
+			}
+			r, body := degoog899Call(t, h, "news_search", map[string]any{"query": query, "num_results": 5})
+			if r.IsError {
+				t.Fatalf("news_search error: %s", r.Content[0].Text)
+			}
+			degoog899AbsHTTP(t, "first article url", firstField(t, body, "articles", "url"))
+			if src := firstField(t, body, "articles", "source"); src == "" {
+				t.Error("first article has no source")
+			}
+		})
 	})
 
 	t.Run("empty instance falls back", func(t *testing.T) {

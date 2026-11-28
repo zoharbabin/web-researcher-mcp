@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 )
 
 // Fixtures follow the live /api/search shape seen on 2026-11-28, including
@@ -948,9 +949,10 @@ func TestDegoogTransportCauseHidesHost(t *testing.T) {
 		"dns":  {&net.DNSError{Err: "no such host", Name: host, IsNotFound: true}, "could not resolve the DEGOOG_URL host"},
 		"dial": {&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("10.9.8.7"), Port: 4444}, Err: errors.New("connect: connection refused")}, "connect: connection refused"},
 		// The SSRF-safe dialer returns a plain error that names the host.
-		"ssrf no IP":  {fmt.Errorf("no IP addresses found for %s", host), "no IP addresses found for the DEGOOG_URL host"},
-		"cert verify": {&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: host}}, "TLS certificate check failed for the DEGOOG_URL host"},
-		"hostname":    {x509.HostnameError{Certificate: cert, Host: host}, "TLS certificate check failed for the DEGOOG_URL host"},
+		"ssrf no IP":   {fmt.Errorf("no IP addresses found for %s", host), "no IP addresses found for the DEGOOG_URL host"},
+		"cert verify":  {&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: host}}, "TLS certificate check failed for the DEGOOG_URL host"},
+		"hostname":     {x509.HostnameError{Certificate: cert, Host: host}, "TLS certificate check failed for the DEGOOG_URL host"},
+		"ssrf blocked": {&net.OpError{Op: "dial", Net: "tcp", Err: scraper.ErrSSRFBlocked}, "SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs ALLOW_PRIVATE_IPS=true, and cloud metadata and *.svc.cluster.local hosts are always blocked"},
 	}
 	for name, c := range cases {
 		client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) { return nil, c.cause })}
@@ -990,5 +992,120 @@ func TestDegoogProvider_TLSNameMismatchHidesHost(t *testing.T) {
 	}
 	if msg := err.Error(); msg != "degoog: request failed: TLS certificate check failed for the DEGOOG_URL host" {
 		t.Errorf("got %q", msg)
+	}
+}
+
+// The documented default (http://localhost:4444) without ALLOW_PRIVATE_IPS
+// must say how to fix it, through the real SSRF-safe client.
+func TestDegoogProvider_SSRFBlockedNamesFix(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.NotFoundHandler())
+	t.Cleanup(ts.Close)
+	p := NewDegoogProvider(ts.URL, "", Deps{HTTPClient: scraper.NewSSRFSafeClient(false), Breaker: circuit.New(circuit.Config{})})
+	_, err := p.Web(context.Background(), WebSearchParams{Query: "q"})
+	if err == nil {
+		t.Fatal("want SSRF error")
+	}
+	msg := err.Error()
+	for _, want := range []string{"DEGOOG_URL", "ALLOW_PRIVATE_IPS=true", "svc.cluster.local"} {
+		if !strings.Contains(msg, want) {
+			t.Errorf("%q does not name %q", msg, want)
+		}
+	}
+	if strings.Contains(msg, "127.0.0.1") {
+		t.Errorf("%q shows the instance address", msg)
+	}
+}
+
+// A one-letter host must not be redacted inside other words.
+func TestDegoogTransportCauseShortHost(t *testing.T) {
+	t.Parallel()
+	cause := errors.New("no IP addresses found for h; check the scheme")
+	client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) { return nil, cause })}
+	p := NewDegoogProvider("http://h:4444", "", Deps{HTTPClient: client, Breaker: circuit.New(circuit.Config{})})
+	_, err := p.Web(context.Background(), WebSearchParams{Query: "q"})
+	want := "degoog: request failed: no IP addresses found for the DEGOOG_URL host; check the scheme"
+	if err == nil || err.Error() != want {
+		t.Fatalf("got %v, want %q", err, want)
+	}
+}
+
+func TestRedactHost(t *testing.T) {
+	t.Parallel()
+	const r = "the DEGOOG_URL host"
+	cases := []struct{ s, host, want string }{
+		{"lookup h: no such host", "h", "lookup " + r + ": no such host"},
+		{`unsupported protocol scheme "h"`, "h", `unsupported protocol scheme "` + r + `"`},
+		{"dial degoog.lan:4444 and degoog.lan.", "degoog.lan", "dial " + r + ":4444 and " + r + "."},
+		{"my-degoog.lan", "degoog.lan", "my-degoog.lan"},
+		{"aaa", "aa", "aaa"},
+		{"no host here", "", "no host here"},
+		{"connect [::1]:4444", "::1", "connect [" + r + "]:4444"},
+	}
+	for _, c := range cases {
+		if got := redactHost(c.s, c.host); got != c.want {
+			t.Errorf("redactHost(%q, %q) = %q, want %q", c.s, c.host, got, c.want)
+		}
+	}
+}
+
+// In STDIO mode a bad DEGOOG_URL only logs a config error, so each request
+// must fail with a message naming DEGOOG_URL, never reach the network, and
+// never trip the breaker (an open breaker would hide the message).
+func TestDegoogProvider_BadBaseURLNamesEnvVar(t *testing.T) {
+	t.Parallel()
+	for _, base := range []string{"", "localhost:4444", "/rel", "ftp://h", "http://:4444", "http://user:pass@h"} {
+		var calls atomic.Int32
+		client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) {
+			calls.Add(1)
+			return nil, errors.New("must not be called")
+		})}
+		p := NewDegoogProvider(base, "", Deps{HTTPClient: client, Breaker: circuit.New(circuit.Config{FailureThreshold: 1, ResetTimeout: 60})})
+		for _, op := range append(degoogOps, degoogOps...) {
+			_, err := degoogRun(context.Background(), p, op, 3)
+			if err == nil || !strings.Contains(err.Error(), "DEGOOG_URL is missing or not a valid base URL") {
+				t.Fatalf("%q %s: got %v", base, op, err)
+			}
+			if !errors.Is(err, circuit.ErrNonTripping) {
+				t.Errorf("%q %s: bad URL error must not trip the breaker: %v", base, op, err)
+			}
+			if strings.Contains(err.Error(), "user:pass") {
+				t.Errorf("%q %s: error echoes the URL: %v", base, op, err)
+			}
+		}
+		if n := calls.Load(); n != 0 {
+			t.Errorf("%q: transport called %d times", base, n)
+		}
+	}
+}
+
+// A connection reset while the body is read must not show the dialed
+// address. The server sends headers and part of the body, then resets.
+func TestDegoogProvider_BodyReadErrorHidesAddress(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			return
+		}
+		_, _ = buf.WriteString("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100000\r\n\r\n{\"results\":[")
+		_ = buf.Flush()
+		time.Sleep(50 * time.Millisecond)
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.SetLinger(0)
+		}
+		_ = conn.Close()
+	}))
+	t.Cleanup(ts.Close)
+	_, port, _ := net.SplitHostPort(ts.Listener.Addr().String())
+	p := NewDegoogProvider(ts.URL, "", Deps{HTTPClient: ts.Client(), Breaker: circuit.New(circuit.Config{})})
+	_, err := p.Web(context.Background(), WebSearchParams{Query: "q"})
+	if err == nil || !strings.HasPrefix(err.Error(), "degoog: read response: ") {
+		t.Fatalf("want a read error, got %v", err)
+	}
+	for _, bad := range []string{"127.0.0.1", ":" + port, "tcp "} {
+		if strings.Contains(err.Error(), bad) {
+			t.Errorf("%q shows the address (%q)", err.Error(), bad)
+		}
 	}
 }

@@ -375,7 +375,7 @@ func Load() (*Config, error) {
 	if provider == "degoog" && degoogURL == "" {
 		errs = append(errs, "DEGOOG_URL is required when SEARCH_PROVIDER=degoog")
 	}
-	if degoogURL != "" && !validDegoogURL(degoogURL) {
+	if degoogURL != "" && !ValidDegoogURL(degoogURL) {
 		errs = append(errs, "DEGOOG_URL must be an absolute http(s) base URL with a host and no credentials, query, or fragment (for example http://localhost:4444)")
 	}
 	degoogAPIKey := strings.TrimSpace(os.Getenv("DEGOOG_API_KEY"))
@@ -893,10 +893,12 @@ func validateStdioUserID(raw string) (string, bool) {
 	return s, true
 }
 
-// validDegoogURL accepts an absolute http(s) URL with a host and an optional
+// ValidDegoogURL accepts an absolute http(s) URL with a host and an optional
 // base path (a reverse-proxy prefix). Userinfo, a query, or a fragment would
-// leak a credential into errors or break "<base>/api/search?...".
-func validDegoogURL(raw string) bool {
+// leak a credential into errors or break "<base>/api/search?...". The degoog
+// provider checks it again, because in STDIO mode a config error does not
+// stop the server.
+func ValidDegoogURL(raw string) bool {
 	// A bare "?" or "#" (ForceQuery, empty fragment) parses without a query
 	// or fragment value but still breaks the joined URL, so check the raw text.
 	if strings.ContainsAny(raw, "?#") {
@@ -906,7 +908,7 @@ func validDegoogURL(raw string) bool {
 	if err != nil {
 		return false
 	}
-	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
 }
 
 // splitSearXNGBasicAuth splits "user:password" on the FIRST colon. ok is true
