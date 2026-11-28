@@ -636,7 +636,7 @@ type PipelineSummary struct {
 
 | `status` | When |
 |---|---|
-| `complete` | `num_results` readable pages came back, or every result when the search returned fewer. `scrapeFailures` can still list pages that were replaced (`summary.urlsReplaced`) |
+| `complete` | `num_results` readable pages came back, or every unique result URL when the search returned fewer unique URLs than `num_results`. `scrapeFailures` can still list pages that were replaced (`summary.urlsReplaced`) |
 | `partial` | Some pages are readable, but fewer than that target |
 | `failed` | No page is readable. `note` says what to try next |
 

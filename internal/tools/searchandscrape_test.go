@@ -6,8 +6,10 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/razvandimescu/gopdf/pdf"
 
@@ -477,6 +479,25 @@ func TestSearchAndScrapeRefill_DuplicateURLNotRetried(t *testing.T) {
 	assertUntouched(t, hits, "/4")
 }
 
+// TestSearchAndScrapeRefill_DuplicateURLsStatus (#900): status is judged
+// against unique result URLs. The search returns 5 results but only 2 unique
+// URLs, so 2 readable pages is complete even with num_results 3.
+func TestSearchAndScrapeRefill_DuplicateURLsStatus(t *testing.T) {
+	base, _ := refillOrigin(t, map[string]string{"/1": "ok", "/2": "ok"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/1", "/1", "/1", "/2")}
+	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+	checkRefillInvariants(t, out, 3)
+	if out["status"] != "complete" {
+		t.Errorf("status = %v, want complete", out["status"])
+	}
+	for key, want := range map[string]int{"urlsScraped": 2, "urlsSearched": 5, "urlsFailed": 0} {
+		if got := summaryInt(t, out, key); got != want {
+			t.Errorf("summary.%s = %d, want %d", key, got, want)
+		}
+	}
+}
+
 // TestSearchAndScrapeRefill_AsksForExtraResults (#900): the search is asked
 // for num_results + 3, after the 1-10 clamp.
 func TestSearchAndScrapeRefill_AsksForExtraResults(t *testing.T) {
@@ -496,6 +517,57 @@ func TestSearchAndScrapeRefill_AsksForExtraResults(t *testing.T) {
 		if got := p.numResults.Load(); got != tc.want {
 			t.Errorf("args %v: provider NumResults = %d, want %d", tc.args, got, tc.want)
 		}
+	}
+}
+
+// TestScrapeWithRefill_RefillRunsInParallel (#900): the refill wave scrapes
+// its pages at the same time, so it adds one scrape wait, not one per page.
+// /1-/3 fail fast and /4-/6 are slow refills. Each slow page holds its request
+// open, and the test checks that all three refill pages were in flight at once.
+func TestScrapeWithRefill_RefillRunsInParallel(t *testing.T) {
+	const slowPages = 3
+	var (
+		mu       sync.Mutex
+		inFlight = map[string]int{}
+		peak     int
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1", "/2", "/3":
+			w.WriteHeader(http.StatusForbidden)
+		case "/4", "/5", "/6":
+			mu.Lock()
+			inFlight[r.URL.Path]++
+			if len(inFlight) > peak {
+				peak = len(inFlight)
+			}
+			mu.Unlock()
+			time.Sleep(300 * time.Millisecond)
+			mu.Lock()
+			if inFlight[r.URL.Path]--; inFlight[r.URL.Path] == 0 {
+				delete(inFlight, r.URL.Path)
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(eiffelPageHTML))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var candidates []search.SearchResult
+	for _, u := range withBase(srv.URL, "/1", "/2", "/3", "/4", "/5", "/6") {
+		candidates = append(candidates, search.SearchResult{URL: u})
+	}
+
+	results, replaced := scrapeWithRefill(context.Background(), refillDeps(nil), candidates, 3, 50000)
+	if replaced != slowPages {
+		t.Fatalf("replaced = %d, want %d (results: %+v)", replaced, slowPages, results)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if peak != slowPages {
+		t.Errorf("peak refill pages in flight = %d, want %d: the refill wave must run in parallel", peak, slowPages)
 	}
 }
 

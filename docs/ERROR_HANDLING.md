@@ -83,7 +83,7 @@ type ScrapeError struct {
 | Validation | `ErrValidation` | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist | pipeline (validation chokepoint) |
 | Blocked | `ErrBlocked` | HTTP 403, remote bot detection (a real site refusing us) — hard interstitials (Cloudflare/CAPTCHA/Anubis PoW) and soft signup/login/subscribe gates (Crunchbase/SimilarWeb-style anti-bot pages) alike | stealth/html (403) |
 | Browser | `ErrBrowser` | Chrome not found, launch failed, connect failed | browser tier only |
-| Content | `ErrContent` | Page loaded but <100 bytes of useful text extracted | All tiers (composite failure) |
+| Content | `ErrContent` | Page loaded but <100 bytes of useful text extracted, or a scraped page whose content is empty after cleanup | All tiers (composite failure); `emptyPageError` in `search_and_scrape` (#900) |
 | Auth | `ErrAuth` | HTTP 401, login redirect detected | stealth, html |
 | Rate Limit | `ErrRateLimit` | HTTP 429 | Any tier's HTTP client |
 | Not Found | `ErrNotFound` | HTTP 404/410 (dead link), or a DNS NXDOMAIN ("no such host" / `ERR_NAME_NOT_RESOLVED`) — the domain does not exist and never will on retry | stealth/html/browser, and `networkError()` for any tier's raw dial failure |
@@ -100,7 +100,7 @@ Each tier uses these to create appropriately-typed errors:
 | `validationError(url, tier, cause, detail)` | `ErrValidation` | Pipeline chokepoint on bad scheme/host, SSRF denial, allowlist |
 | `blockedError(url, tier, cause, detail)` | `ErrBlocked` | stealth/html on remote HTTP 403 |
 | `browserError(url, cause, detail)` | `ErrBrowser` | browser tier on init/launch failure |
-| `contentError(url, detail)` | `ErrContent` | Pipeline when all tiers extract nothing |
+| `contentError(url, detail)` | `ErrContent` | Pipeline when all tiers extract nothing; `emptyPageError` (`search_and_scrape`) for a page that scraped with empty content |
 | `authError(url, tier, statusCode)` | `ErrAuth` | stealth/html on 401 |
 | `rateLimitError(url, tier)` | `ErrRateLimit` | Any tier on 429 |
 | `notFoundError(url, tier, statusCode)` | `ErrNotFound` | stealth/html/browser on 404/410 |
@@ -292,7 +292,9 @@ New call sites are free to introduce further `Action` values. Treat an unrecogni
 
 ### Partial Success (search_and_scrape)
 
-The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. Pages that fail or have no text are replaced by the next search result (#900), so `"complete"` can still carry `scrapeFailures[]` for the replaced pages (`summary.urlsReplaced` counts them). `"partial"` means some pages are readable, but fewer than `num_results` (or fewer than every result, when the search returned fewer than `num_results`). Then check `scrapeFailures[]` for per-URL recovery options.
+The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. Pages that fail or have no text are replaced by the next search result (#900), so `"complete"` can still carry `scrapeFailures[]` for the replaced pages (`summary.urlsReplaced` counts them). `"partial"` means some pages are readable, but fewer than `num_results` (or fewer than every unique result URL, when the search returned fewer unique URLs than `num_results`). Then check `scrapeFailures[]` for per-URL recovery options.
+
+A scanned PDF (no text layer) shows as `content_empty` in `scrapeFailures[]` and is refilled like any failed page. `scrape_page` returns the same PDF as a success with `sparsityWarning`.
 
 ---
 
