@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/proto"
 )
 
 // ErrBrowserLaunch is returned when the browser cannot be started or reached.
@@ -138,7 +139,19 @@ func launchOnce(o BrowserLaunch) (*ProfileBrowser, error) {
 		l.Kill()
 		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
 	}
-	return &ProfileBrowser{Browser: br, l: l, addr: u.Host}, nil
+	pb = &ProfileBrowser{Browser: br, l: l, addr: u.Host}
+	if err := denyDownloads(br); err != nil {
+		pb.Shutdown()
+		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
+	}
+	return pb, nil
+}
+
+// denyDownloads stops the profile browser from saving files. Scrapes with a
+// profile open URLs chosen by the caller, and a document or attachment URL
+// would otherwise land in the host's download folder on every visit.
+func denyDownloads(br *rod.Browser) error {
+	return proto.BrowserSetDownloadBehavior{Behavior: proto.BrowserSetDownloadBehaviorBehaviorDeny}.Call(br)
 }
 
 // Shutdown closes the browser and waits until its process has exited, so

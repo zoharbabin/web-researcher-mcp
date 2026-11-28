@@ -197,9 +197,29 @@ func (bp *browserPool) init(chromePath string) {
 		l.Kill()
 		return
 	}
+	if err := denyDownloads(browser, ""); err != nil {
+		bp.initErr = fmt.Errorf("chrome download block failed: %w", err)
+		slog.Warn("browser pool init failed", "phase", "deny-downloads", "error", err)
+		_ = browser.Close()
+		l.Kill()
+		return
+	}
 
 	bp.browser = browser
 	bp.launcher = l
+}
+
+// denyDownloads stops Chromium from saving files. In the default context, a URL
+// that serves a document or an attachment is otherwise written to the host's
+// download folder, once per visit and with no size limit. The setting is per
+// browser context: ctxID "" covers the default context. Incognito contexts
+// already deny downloads in current Chromium; the call makes that explicit
+// instead of relying on a browser default.
+func denyDownloads(b *rod.Browser, ctxID proto.BrowserBrowserContextID) error {
+	return proto.BrowserSetDownloadBehavior{
+		Behavior:         proto.BrowserSetDownloadBehaviorBehaviorDeny,
+		BrowserContextID: ctxID,
+	}.Call(b)
 }
 
 func (bp *browserPool) close() {
@@ -278,6 +298,9 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 			return nil, fmt.Errorf("failed to create incognito context: %w", err)
 		}
 		defer func() { _ = incognito.Close() }()
+		if err := denyDownloads(incognito, incognito.BrowserContextID); err != nil {
+			return nil, fmt.Errorf("failed to block downloads: %w", err)
+		}
 		if err := incognito.SetCookies(toCDPCookies(cookies, time.Now())); err != nil {
 			return nil, fmt.Errorf("failed to set cookies: %w", err)
 		}
