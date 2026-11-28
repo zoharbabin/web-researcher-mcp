@@ -371,7 +371,7 @@ The key is sent as `Authorization: Bearer`, never in the URL, and is never logge
 ### Good to know
 
 - **Use only an instance you run.** The instance sees every query, and its cache is shared by every caller.
-- **Errors you may see.** `HTTP 401` means the key is missing or wrong. `HTTP 403` usually means degoog banned this server's IP after it hit degoog's honeypot (the ban lasts 72 hours by default). `HTTP 404` or `parse response` means `DEGOOG_URL` is not the base URL. `no engine ran for type ...` means no engine is installed or enabled for that search type.
+- **Errors you may see.** `HTTP 401` means the instance refused the request. If it protects search routes, set or fix `DEGOOG_API_KEY`. degoog also answers 401 when it cannot load its own settings, so check its logs if the key is right. `HTTP 403` usually means degoog banned this server's IP after it hit degoog's honeypot (the ban lasts 72 hours by default). `HTTP 404` or `parse response` means `DEGOOG_URL` is not the base URL. `no engine ran for type ...` means no engine is installed or enabled for that search type.
 - See [PROVIDERS.md](PROVIDERS.md) for caching, latency and filter limits.
 
 ---

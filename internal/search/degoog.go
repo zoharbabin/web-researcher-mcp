@@ -187,10 +187,12 @@ func (d *DegoogProvider) search(ctx context.Context, q url.Values) (*degoogRespo
 
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:
+		// degoog also answers 401 when it cannot load its own settings, so
+		// the key is a likely cause, not a certain one.
 		if d.apiKey == "" {
-			return nil, errors.New("degoog: HTTP 401, set DEGOOG_API_KEY to the instance's search API key")
+			return nil, errors.New("degoog: HTTP 401, the instance refused the request; if it protects search routes, set DEGOOG_API_KEY (degoog also answers 401 when it cannot load its settings)")
 		}
-		return nil, errors.New("degoog: HTTP 401, DEGOOG_API_KEY was rejected by the instance")
+		return nil, errors.New("degoog: HTTP 401, the instance refused the request; check that DEGOOG_API_KEY matches the instance's search API key (degoog also answers 401 when it cannot load its settings)")
 	case resp.StatusCode == http.StatusForbidden:
 		// degoog answers 403 on every route to an IP its honeypot banned. Keep
 		// "401" and "unauthorized" out so this is not reported as a bad key.

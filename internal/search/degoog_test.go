@@ -196,7 +196,8 @@ func TestDegoogProvider_ImageRequest(t *testing.T) {
 			t.Parallel()
 			f, ts := newDegoogFake(t, jsonReply(200, degoogBody([]map[string]any{degoogFixedRow()}, []map[string]any{degoogTimingOK("ddg-images", 1)})))
 			p := newTestDegoog(ts.URL, "")
-			if _, err := p.Images(context.Background(), ImageSearchParams{Query: "cat", Safe: in, Size: "large", Type: "photo"}); err != nil {
+			// A whitespace-only language and an empty country send neither param.
+			if _, err := p.Images(context.Background(), ImageSearchParams{Query: "cat", Safe: in, Size: "large", Type: "photo", Language: "  "}); err != nil {
 				t.Fatal(err)
 			}
 			q := f.last(t).URL.Query()
@@ -206,10 +207,17 @@ func TestDegoogProvider_ImageRequest(t *testing.T) {
 			if _, ok := q["safeMode"]; ok != (want != "") || q.Get("safeMode") != want {
 				t.Errorf("safeMode = %q (present %v), want %q", q.Get("safeMode"), ok, want)
 			}
-			for _, k := range []string{"time", "page", "imgSize", "imgType"} {
+			for _, k := range []string{"time", "page", "imgSize", "imgType", "lang", "region"} {
 				if _, ok := q[k]; ok {
 					t.Errorf("%s must not be sent", k)
 				}
+			}
+			wantKeys := 2 // q, type
+			if want != "" {
+				wantKeys++
+			}
+			if len(q) != wantKeys {
+				t.Errorf("got %d params, want %d: %v", len(q), wantKeys, q)
 			}
 		})
 	}
@@ -227,13 +235,20 @@ func TestDegoogProvider_NewsRequest(t *testing.T) {
 				t.Fatal(err)
 			}
 			q := f.last(t).URL.Query()
-			if q.Get("type") != "news" || q.Get("time") != want {
-				t.Errorf("type=%q time=%q, want time %q", q.Get("type"), q.Get("time"), want)
+			if q.Get("type") != "news" || q.Get("q") != "fed" || q.Get("time") != want {
+				t.Errorf("type=%q q=%q time=%q, want time %q", q.Get("type"), q.Get("q"), q.Get("time"), want)
 			}
-			for _, k := range []string{"safeMode", "page", "sort"} {
+			for _, k := range []string{"safeMode", "page", "sort", "lang", "region"} {
 				if _, ok := q[k]; ok {
 					t.Errorf("%s must not be sent", k)
 				}
+			}
+			wantKeys := 2 // q, type
+			if want != "" {
+				wantKeys++
+			}
+			if len(q) != wantKeys {
+				t.Errorf("got %d params, want %d: %v", len(q), wantKeys, q)
 			}
 		})
 	}
@@ -470,12 +485,14 @@ func TestDegoogProvider_ErrorMapping(t *testing.T) {
 	relOnly["imageUrl"] = "/static/x.png"
 	noStatus := map[string]any{"name": "Abandoned", "id": "slow-engine", "time": 0, "resultCount": 0}
 	cases := []degoogErrCase{
-		{name: "401 without key", status: 401, body: `{"error":"You shall not pass!"}`, want: "HTTP 401, set DEGOOG_API_KEY"},
-		{name: "401 with key", status: 401, key: "k", body: `{"error":"You shall not pass!"}`, want: "DEGOOG_API_KEY was rejected"},
+		{name: "401 without key", status: 401, body: `{"error":"You shall not pass!"}`, want: "HTTP 401, the instance refused the request; if it protects search routes, set DEGOOG_API_KEY (degoog also answers 401 when it cannot load its settings)"},
+		{name: "401 with key", status: 401, key: "k", body: `{"error":"You shall not pass!"}`, want: "HTTP 401, the instance refused the request; check that DEGOOG_API_KEY matches the instance's search API key (degoog also answers 401 when it cannot load its settings)"},
 		{name: "403 honeypot ban", status: 403, body: "<html>403</html>", want: "honeypot", notWant: []string{"401", "unauthorized"}},
 		{name: "429", status: 429, body: `{"error":"Too many requests"}`, want: "rate limited (HTTP 429)", rateLimit: true},
 		{name: "404", status: 404, body: "not found", want: "check that DEGOOG_URL is the instance base URL"},
 		{name: "500", status: 500, body: "boom", want: "degoog: HTTP 500", notWant: []string{"boom"}},
+		{name: "400", status: 400, body: degoogBody(row, nil), want: "degoog: HTTP 400"},
+		{name: "418", status: 418, body: degoogBody(row, nil), want: "degoog: HTTP 418"},
 		{name: "HTML body", status: 200, body: "<!doctype html><html></html>", want: "parse response, check that DEGOOG_URL"},
 		{name: "no engine ran", status: 200, body: degoogBody(nil, nil), want: "no engine ran for type %s; install or enable", nonTripping: true},
 		{name: "engineTimings missing", status: 200, body: `{"results":[]}`, want: "no engine ran for type %s", nonTripping: true},
@@ -707,6 +724,26 @@ func TestDegoogProvider_TransportErrorDropsURL(t *testing.T) {
 	}
 	if errors.Is(err, circuit.ErrRateLimit) || errors.Is(err, circuit.ErrNonTripping) {
 		t.Errorf("transport error must be a plain tripping failure: %v", err)
+	}
+}
+
+// Every operation runs through the provider breaker. Without SEARCH_ROUTING it
+// is the only protection against a failing instance.
+func TestDegoogProvider_InstanceFailureTripsBreaker(t *testing.T) {
+	t.Parallel()
+	for _, op := range degoogOps {
+		t.Run(string(op), func(t *testing.T) {
+			t.Parallel()
+			_, ts := newDegoogFake(t, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) })
+			breaker := circuit.New(circuit.Config{FailureThreshold: 1, ResetTimeout: 60})
+			p := NewDegoogProvider(ts.URL, "", Deps{HTTPClient: ts.Client(), Breaker: breaker})
+			if _, err := degoogRun(context.Background(), p, op, 5); err == nil {
+				t.Fatal("want HTTP 500 error")
+			}
+			if breaker.State() != circuit.StateOpen {
+				t.Fatalf("HTTP 500 on %s must open a threshold-1 breaker, state %v", op, breaker.State())
+			}
+		})
 	}
 }
 

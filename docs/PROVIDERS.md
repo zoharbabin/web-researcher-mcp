@@ -160,7 +160,7 @@ The integration uses the operator's own key for direct API calls. It does not po
 
 **[degoog](https://github.com/degoog-org/degoog)** is a self-hosted metasearch engine. It sends each query to the engines you install and merges them, and this server reads its JSON API (`/api/search`). It serves web, image and news search with no API keys. Setup is in [API_SETUP.md](API_SETUP.md#degoog-self-hosted). Know these limits:
 
-- **Quality depends on your engines.** Result quality and coverage come from the engines you install and enable. An instance with no engine for a search type returns nothing for it.
+- **Quality depends on your engines.** Result quality and coverage come from the engines you install and enable. An instance with no engine for a search type returns an error for it (see **Failures fall back**).
 - **Merging can rank weak hits high.** degoog interleaves engines by rank position, so a weak engine's off-topic hit can rank near the top. In a live test, Wikipedia put "Wardley map" at #2 for "golang context package".
 - **Point `DEGOOG_URL` only at an instance you run.** The instance sees every query.
 - **Failures fall back.** A reply is an error, so `SEARCH_ROUTING` moves to the next provider, when no engine ran for the type, or when it has no usable result and at least one engine failed. An image reply with no usable image is an error too, because DuckDuckGo Images answered "ok" with 0 results for common queries in live tests. These errors never open the provider's circuit breaker, because engines fail per search type and one failing image engine must not block web search.

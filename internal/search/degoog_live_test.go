@@ -322,8 +322,8 @@ func TestDegoogProviderLiveAuth(t *testing.T) {
 	cases := []struct {
 		name, key, want string
 	}{
-		{"no key", "", "set DEGOOG_API_KEY"},
-		{"wrong key", wrong, "DEGOOG_API_KEY was rejected"},
+		{"no key", "", "if it protects search routes, set DEGOOG_API_KEY"},
+		{"wrong key", wrong, "check that DEGOOG_API_KEY matches"},
 		{"right key", key, "no engine ran for type web"},
 	}
 	for _, c := range cases {
