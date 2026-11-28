@@ -60,7 +60,8 @@ func newsDateSortRelevanceWarning(sortBy, providerUsed string, articles []newsAr
 // provider APIs have no hour-level date restriction and collapse
 // time_range="hour" to a 24h day window, byte-for-byte identical to
 // time_range="day" (see mapTimeRange in internal/search/google.go and
-// mapYouComFreshness in internal/search/youcom.go). This is a genuine
+// mapYouComFreshness in internal/search/youcom.go, degoogNewsTime in
+// internal/search/degoog.go). This is a genuine
 // upstream API constraint the mapping already handles correctly, not a bug;
 // the gap is that nothing told the caller their "hour" request silently
 // became a 24h window. Fires only when the caller explicitly asked for
@@ -74,6 +75,8 @@ func newsHourGranularityWarning(timeRange, providerUsed string) string {
 		return "time_range=\"hour\" was requested, but Google's Custom Search API has no hour-level date restriction — it fell back to day granularity (results from the last 24 hours), identical to time_range=\"day\". This is a hard limitation of Google's API, not an approximation. Use a different provider (e.g. brave) if strict last-hour freshness matters."
 	case "youcom":
 		return "time_range=\"hour\" was requested, but You.com's Search API has no hour-level freshness value — it fell back to day granularity (results from the last 24 hours), identical to time_range=\"day\". This is a hard limitation of You.com's API, not an approximation."
+	case "degoog":
+		return "time_range=\"hour\" was requested, but some degoog news engines (DuckDuckGo News, Brave News) have no hour filter and would drop the time filter entirely, so this server sent \"day\" instead (results from the last 24 hours). Use a different provider (e.g. brave) if strict last-hour freshness matters."
 	default:
 		return ""
 	}

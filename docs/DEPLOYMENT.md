@@ -360,7 +360,7 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SEARCH_PROVIDER` | Primary provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik | `google` (variable default); at runtime, when `google` is selected but no Google key is set, the server falls back to the zero-config `duckduckgo` provider |
+| `SEARCH_PROVIDER` | Primary provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog | `google` (variable default); at runtime, when `google` is selected but no Google key is set, the server falls back to the zero-config `duckduckgo` provider |
 | `SEARCH_ROUTING` | Multi-provider routing (see below) | — |
 | `BRAVE_API_KEY` | Brave Search API key | — |
 | `BRAVE_EXTRA_SNIPPETS` | Return up to 5 extra snippets per Brave result | `false` |
@@ -374,6 +374,8 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 | `SEARCH_THIN_THRESHOLD` | Result count at or below which a routed search is retried once with stop words stripped | `1` |
 | `SEARXNG_BASIC_AUTH` | HTTP Basic credential `user:password` for a SearXNG behind Basic auth (malformed value fails startup; never logged) | — |
 | `SEARXNG_HEADERS` | Static request headers for SearXNG as comma-separated `Name: Value` pairs (no commas/newlines in a value; a custom `Authorization` overrides `SEARXNG_BASIC_AUTH`) | — |
+| `DEGOOG_URL` | Base URL of a self-hosted [degoog](https://github.com/degoog-org/degoog) instance, for example `http://localhost:4444` (no `/api` or `/search` path; a reverse-proxy base path is fine). Required when `SEARCH_PROVIDER=degoog`. Validated whenever set: absolute http(s), no credentials, query or fragment. A private or localhost address needs `ALLOW_PRIVATE_IPS=true` (see the note below) | — |
+| `DEGOOG_API_KEY` | degoog search API key, only when the instance turns on "Protect search routes". Sent as a Bearer token; never logged | — |
 | `CUSTOM_LENSES_PATH` | Directory of custom lens JSON files, loaded after (and able to override) the bundled lenses; schema-validated at startup. See `lenses/README.md` | — |
 
 ### Patent Providers (Optional)
@@ -569,7 +571,7 @@ DAILY_QUOTA_PER_TENANT=10000
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ALLOW_PRIVATE_IPS` | Disable SSRF protection | `false` |
+| `ALLOW_PRIVATE_IPS` | Disable SSRF protection: lets `scrape_page`, the other fetch tools and self-hosted providers (SearXNG, degoog) reach private and localhost addresses. In a shared HTTP deployment that means any caller can make the server fetch from your private network. `*.svc.cluster.local` hosts stay blocked even when `true`; in Kubernetes, use the short service name (`http://degoog:4444`). A provider error `ssrf: request blocked` means this setting blocked the host | `false` |
 | `ALLOWED_DOMAINS` | Domain whitelist (comma-separated) | — (all allowed) |
 | `CHROME_NO_SANDBOX` | `true` runs the saved-login browsers (`site_login` window, profile scrapes) without Chrome's sandbox. Only for containers that cannot run it. The bundled images set it. Running as root always disables the sandbox | `false` |
 | `CHROME_PATH` | Custom Chrome/Chromium binary path; set to `"disabled"` to turn the browser tier off entirely (no autodetect, no download). `site_login` opens the installed Chrome (then Edge, Chromium) when unset | auto-detect |

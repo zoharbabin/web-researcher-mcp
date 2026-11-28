@@ -321,6 +321,61 @@ Notes:
 
 ---
 
+## degoog (Self-Hosted)
+
+**Free**: Open source (AGPL-3.0), self-hosted, no API key needed. There is no API quota, but the upstream engines throttle or block heavy use.
+
+[degoog](https://github.com/degoog-org/degoog) is a self-hosted metasearch engine. It sends each query to the engines you install and merges their results. This server reads its native JSON API, so web, image and news search all work. Do not point `SEARXNG_URL` at degoog: its `/search` page is HTML and its JSON is not SearXNG's shape.
+
+### Step 1: Run degoog
+
+```bash
+mkdir -p ./degoog-data
+sudo chown -R 1000:1000 ./degoog-data
+
+docker run -d --name degoog \
+  -p 4444:4444 \
+  -v "$PWD/degoog-data:/app/data" \
+  -e DEGOOG_SETTINGS_PASSWORDS=change-me \
+  ghcr.io/degoog-org/degoog@sha256:c3a975a2c512300aae942b2d8713be643e457dabf2475adf187536a4a6c6b3dd
+```
+
+The digest is the image this integration was tested against. See the [degoog docs](https://degoog-org.github.io/docs/) for other options.
+
+### Step 2: Install engines
+
+A new instance has no engines, and every search fails until you add some. In degoog, open Settings, then Store. The official repository (`https://github.com/degoog-org/official-extensions`) is already listed. Install and enable at least one engine for each search type you use, for example `duckduckgo` (web), `duckduckgo-images` (images) and `duckduckgo-news` (news). Adding more engines (Bing, Startpage, Brave) gives better coverage, but the slowest engine sets the response time.
+
+### Step 3: Configure
+
+```bash
+export SEARCH_PROVIDER=degoog
+export DEGOOG_URL=http://localhost:4444
+export ALLOW_PRIVATE_IPS=true   # needed for localhost or a private address
+```
+
+`ALLOW_PRIVATE_IPS=true` also lets `scrape_page` and the other fetch tools reach your private network. In a shared HTTP deployment, put degoog on a public address you control instead, or accept that risk. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `ssrf: request blocked` means this check stopped the request.
+
+To use degoog with fallback, add it to routing, for example `SEARCH_ROUTING=degoog,duckduckgo`.
+
+### Step 4: Protect search routes (optional)
+
+In degoog, open Settings, then Server, then API Key. Copy the key and turn on "Protect search routes". Then:
+
+```bash
+export DEGOOG_API_KEY=your-degoog-key
+```
+
+The key is sent as `Authorization: Bearer`, never in the URL, and is never logged.
+
+### Good to know
+
+- **Use only an instance you run.** The instance sees every query, and its cache is shared by every caller.
+- **Errors you may see.** `HTTP 401` means the key is missing or wrong. `HTTP 403` usually means degoog banned this server's IP after it hit degoog's honeypot (the ban lasts 72 hours by default). `HTTP 404` or `parse response` means `DEGOOG_URL` is not the base URL. `no engine ran for type ...` means no engine is installed or enabled for that search type.
+- See [PROVIDERS.md](PROVIDERS.md) for caching, latency and filter limits.
+
+---
+
 ## SearchAPI.io
 
 **Free tier**: 100 searches/month (paid plans available)

@@ -177,6 +177,8 @@ func TestNewsHourGranularityWarning(t *testing.T) {
 		{"hour + brave does not warn", "hour", "brave", false},
 		{"hour + youcom warns", "hour", "youcom", true},
 		{"day + youcom does not warn", "day", "youcom", false},
+		{"hour + degoog warns", "hour", "degoog", true},
+		{"day + degoog does not warn", "day", "degoog", false},
 		{"empty time_range + google does not warn", "", "google", false},
 	}
 

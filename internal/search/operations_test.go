@@ -21,6 +21,7 @@ func fullSearchConfig() config.SearchConfig {
 		GoogleAPIKey: "k", GoogleCX: "cx", BraveAPIKey: "k", SerperAPIKey: "k",
 		SearXNGURL: "http://127.0.0.1:1", SearchAPIKey: "k", YouDotComAPIKey: "k",
 		TavilyAPIKey: "k", ExaAPIKey: "k", GitHubToken: "k", XQuikAPIKey: "k",
+		DegoogURL: "http://127.0.0.1:1",
 	}
 }
 
@@ -121,6 +122,7 @@ func TestProvidersDocCapabilityMatrix(t *testing.T) {
 		"SearchAPI.io": "searchapi", "You.com": "youcom", "Brave": "brave", "Exa": "exa",
 		"Tavily": "tavily", "SearXNG": "searxng", "HackerNews": "hackernews",
 		"Reddit": "reddit", "Bluesky": "bluesky", "GitHub": "github", "Xquik": "xquik",
+		"degoog": "degoog",
 	}
 	providers := allProviders(t, &http.Client{})
 	rowRE := regexp.MustCompile(`^\| \*\*\[([^\]]+)\]`)

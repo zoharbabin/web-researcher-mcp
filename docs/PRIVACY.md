@@ -48,6 +48,7 @@ When you search, your query goes directly to whichever provider you configured. 
 | Tavily | Your query, your API key | [tavily.com/privacy](https://www.tavily.com/privacy) |
 | Exa | Your query, your API key — and, only if you enable the optional paid scrape fallback, the page URL being read | [exa.ai/privacy-policy](https://exa.ai/privacy-policy) |
 | SearXNG | Your query (self-hosted — no third party) | N/A (you control the server) |
+| degoog | Your query, sent to your own instance, which forwards it to the engines you installed. degoog caches each engine's answer by query (12 hours, failed runs 2 minutes), shared by every caller, and its optional indexer stores results. Your API key if `DEGOOG_API_KEY` is set | N/A (you control the server; each engine's own policy applies) |
 | DuckDuckGo | Your query (zero-config default when no provider is configured) | [duckduckgo.com/privacy](https://duckduckgo.com/privacy) |
 | HackerNews | Your query, sent to the Algolia HN Search API (keyless) | [algolia.com/policies/privacy](https://www.algolia.com/policies/privacy/) |
 | Reddit | Your query, sent to Reddit's public Atom search feed (keyless) | [reddit.com/policies/privacy-policy](https://www.reddit.com/policies/privacy-policy) |

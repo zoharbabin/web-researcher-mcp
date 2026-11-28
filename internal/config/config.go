@@ -181,6 +181,8 @@ type SearchConfig struct {
 	SearXNGURL         string
 	SearXNGBasicAuth   string            // raw "user:password" for a SearXNG behind HTTP Basic auth; "" => none (never logged)
 	SearXNGHeaders     map[string]string // validated static request headers for SearXNG; nil/empty => none
+	DegoogURL          string            // DEGOOG_URL: base URL of a self-hosted degoog instance
+	DegoogAPIKey       string            // DEGOOG_API_KEY: sent as a Bearer token; "" => none (never logged)
 	CustomLensesPath   string
 	ThinThreshold      int // SEARCH_THIN_THRESHOLD: retry same provider with simplified query when result count <= this; 0 disables
 
@@ -365,6 +367,18 @@ func Load() (*Config, error) {
 	}
 	searxngHeaders, hdrErrs := parseSearXNGHeaders(os.Getenv("SEARXNG_HEADERS"))
 	errs = append(errs, hdrErrs...)
+
+	// degoog (optional). Validated whenever set, not only when selected,
+	// because it can also be a SEARCH_ROUTING member. The message never echoes
+	// the URL (userinfo would be a credential) or the key.
+	degoogURL := os.Getenv("DEGOOG_URL")
+	if provider == "degoog" && degoogURL == "" {
+		errs = append(errs, "DEGOOG_URL is required when SEARCH_PROVIDER=degoog")
+	}
+	if degoogURL != "" && !validDegoogURL(degoogURL) {
+		errs = append(errs, "DEGOOG_URL must be an absolute http(s) base URL with a host and no credentials, query, or fragment (for example http://localhost:4444)")
+	}
+	degoogAPIKey := strings.TrimSpace(os.Getenv("DEGOOG_API_KEY"))
 
 	searchAPIKey := os.Getenv("SEARCHAPI_API_KEY")
 	if provider == "searchapi" && searchAPIKey == "" {
@@ -579,6 +593,8 @@ func Load() (*Config, error) {
 			SearXNGURL:            searxngURL,
 			SearXNGBasicAuth:      searxngBasicAuth,
 			SearXNGHeaders:        searxngHeaders,
+			DegoogURL:             degoogURL,
+			DegoogAPIKey:          degoogAPIKey,
 			CustomLensesPath:      os.Getenv("CUSTOM_LENSES_PATH"),
 			ThinThreshold:         envInt("SEARCH_THIN_THRESHOLD", 1),
 			USPTOAPIKey:           os.Getenv("USPTO_API_KEY"),
@@ -875,6 +891,22 @@ func validateStdioUserID(raw string) (string, bool) {
 		}
 	}
 	return s, true
+}
+
+// validDegoogURL accepts an absolute http(s) URL with a host and an optional
+// base path (a reverse-proxy prefix). Userinfo, a query, or a fragment would
+// leak a credential into errors or break "<base>/api/search?...".
+func validDegoogURL(raw string) bool {
+	// A bare "?" or "#" (ForceQuery, empty fragment) parses without a query
+	// or fragment value but still breaks the joined URL, so check the raw text.
+	if strings.ContainsAny(raw, "?#") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	return (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" && u.User == nil
 }
 
 // splitSearXNGBasicAuth splits "user:password" on the FIRST colon. ok is true

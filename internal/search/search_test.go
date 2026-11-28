@@ -2719,6 +2719,34 @@ func TestNewProviderByName_MissingCredentials(t *testing.T) {
 	if p := NewProviderByName("github", cfg, deps); p == nil || p.Name() != "github" {
 		t.Error("expected github provider even without token (zero-config)")
 	}
+	if p := NewProviderByName("degoog", cfg, deps); p != nil {
+		t.Error("expected nil for degoog without URL")
+	}
+	if p := NewProviderByName("degoog", config.SearchConfig{DegoogURL: "http://localhost:4444"}, deps); p == nil || p.Name() != "degoog" {
+		t.Error("expected degoog provider when URL is set")
+	}
+}
+
+func TestNewProvider_Degoog(t *testing.T) {
+	cfg := config.SearchConfig{Provider: "degoog", DegoogURL: "http://localhost:4444/", DegoogAPIKey: "k"}
+	p := NewProvider(cfg, newTestDeps(http.DefaultClient))
+	d, ok := p.(*DegoogProvider)
+	if !ok {
+		t.Fatalf("expected *DegoogProvider, got %T", p)
+	}
+	if d.baseURL != "http://localhost:4444" || d.apiKey != "k" {
+		t.Errorf("baseURL=%q apiKey set=%v", d.baseURL, d.apiKey != "")
+	}
+}
+
+func TestAvailableProvidersDegoog(t *testing.T) {
+	deps := newTestDeps(http.DefaultClient)
+	if _, ok := AvailableProviders(config.SearchConfig{}, deps)["degoog"]; ok {
+		t.Error("did not expect degoog provider (no URL)")
+	}
+	if _, ok := AvailableProviders(config.SearchConfig{DegoogURL: "http://localhost:4444"}, deps)["degoog"]; !ok {
+		t.Error("expected degoog provider with DEGOOG_URL set")
+	}
 }
 
 // =============================================================================

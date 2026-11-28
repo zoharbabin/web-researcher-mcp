@@ -100,6 +100,10 @@ func TestExtractProviderName(t *testing.T) {
 		{"ecosystems api error", fmt.Errorf("ecosystems: API error 429: too many requests"), "ecosystems"},
 		{"google prefix", fmt.Errorf("google: quota exceeded"), "google"},
 		{"unknown provider", fmt.Errorf("connection timeout"), ""},
+		{"degoog no engine", fmt.Errorf("degoog: no engine ran for type web; install or enable an engine for this type in degoog"), "degoog"},
+		// degoog lists operator-installed engine ids, which can match another
+		// provider prefix; "degoog:" is first in the list so it wins.
+		{"degoog engine named like another provider", fmt.Errorf("degoog: request failed: lookup core: no such host"), "degoog"},
 		// #656: semanticscholar was missing from the allowlist, so its 429s
 		// surfaced an empty ToolError.Provider. Mirrors the existing searchapi
 		// case, which was already correct.
