@@ -147,12 +147,67 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 2})
 	})
 
+	t.Run("refill_runs_out_partial", func(t *testing.T) {
+		// Only /1 is readable. Wave 1 tries /1../3 (2 fail). The refill wave
+		// tries one candidate per failed slot (/4, /5), which also fail. The
+		// tool delivers 1 source, reports partial, and never touches /6.
+		routes := map[int]string{}
+		for i := 2; i <= 10; i++ {
+			routes[i] = "403"
+		}
+		out, hits, base := call(t, routes, "Eiffel Tower partial", 3)
+		refillE2EPaths(t, "sources", out["sources"], base, "/1")
+		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/3", "/4", "/5")
+		if out["status"] != "partial" {
+			t.Errorf("status = %v, want partial", out["status"])
+		}
+		refillE2ESummary(t, out, map[string]float64{"urlsScraped": 1, "urlsFailed": 4, "urlsReplaced": 0, "urlsSearched": 6})
+		for i := 6; i <= 10; i++ {
+			if n := hits(i); n != 0 {
+				t.Errorf("/%d fetched %d times, want 0", i, n)
+			}
+		}
+	})
+
+	t.Run("rank_order_with_mixed_failures", func(t *testing.T) {
+		// #1 blocked and #3 empty in wave 1. Wave 2 adds /4 and /5, appended
+		// after /2, so delivered sources stay in rank order.
+		out, hits, base := call(t, map[int]string{1: "403", 3: "empty"}, "Eiffel Tower mixed", 3)
+		refillE2EPaths(t, "sources", out["sources"], base, "/2", "/4", "/5")
+		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/1", "/3")
+		if out["status"] != "complete" {
+			t.Errorf("status = %v, want complete", out["status"])
+		}
+		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 2, "urlsScraped": 3, "urlsFailed": 2})
+		for i := 6; i <= 10; i++ {
+			if n := hits(i); n != 0 {
+				t.Errorf("/%d fetched %d times, want 0", i, n)
+			}
+		}
+	})
+
 	t.Run("all_fail", func(t *testing.T) {
 		routes := map[int]string{}
 		for i := 1; i <= 10; i++ {
 			routes[i] = "403"
 		}
-		out, _, _ := call(t, routes, "Eiffel Tower all fail", 3)
+		out, hits, _ := call(t, routes, "Eiffel Tower all fail", 3)
+		// Attempt cap: num_results + 3 = 6 distinct URLs are tried, never a
+		// 7th. Each URL is fetched once per scrape tier, so every tried URL
+		// shows the same hit count.
+		perURL := hits(1)
+		if perURL == 0 {
+			t.Fatalf("/1 was never fetched")
+		}
+		for i := 1; i <= 10; i++ {
+			want := int32(0)
+			if i <= 6 {
+				want = perURL
+			}
+			if n := hits(i); n != want {
+				t.Errorf("/%d fetched %d times, want %d", i, n, want)
+			}
+		}
 		if out["status"] != "failed" {
 			t.Errorf("status = %v, want failed", out["status"])
 		}
