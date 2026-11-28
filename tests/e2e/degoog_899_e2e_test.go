@@ -276,6 +276,71 @@ func TestDegoog899_RoutingFallback_E2E(t *testing.T) {
 	degoog899AssertFallback(t, h, "searxng")
 }
 
+// newDegoog899BlockedFake answers like an instance whose every engine failed.
+func newDegoog899BlockedFake(t *testing.T) string {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": []any{}, "engineTimings": []any{
+			map[string]any{"name": "Bing", "id": "bing-engine", "time": 90, "resultCount": 0, "status": "blocked"},
+			map[string]any{"name": "Startpage", "id": "startpage-engine", "time": 80, "resultCount": 0, "status": "captcha"},
+		}})
+	}))
+	t.Cleanup(ts.Close)
+	return ts.URL
+}
+
+func TestDegoog899_AllEnginesBlockedFallsBack_E2E(t *testing.T) {
+	base := newDegoog899BlockedFake(t)
+	searx := newSearXNG899Fake(t)
+	h := newProviderHarness(t, degoog899Env(t, "DEGOOG_URL="+base, "SEARXNG_URL="+searx, "SEARCH_ROUTING=degoog,searxng"))
+	defer h.shutdown()
+	h.initialize(t)
+	degoog899AssertFallback(t, h, "searxng")
+}
+
+func TestDegoog899_AllEnginesBlockedDirectError_E2E(t *testing.T) {
+	base := newDegoog899BlockedFake(t)
+	h := newProviderHarness(t, degoog899Env(t, "SEARCH_PROVIDER=degoog", "DEGOOG_URL="+base))
+	defer h.shutdown()
+	h.initialize(t)
+
+	r, _ := degoog899Call(t, h, "web_search", map[string]any{"query": "degoog899 blocked direct"})
+	text := r.Content[0].Text
+	t.Logf("blocked error text: %s", text)
+	if !r.IsError || !strings.Contains(text, "every engine failed") || !strings.Contains(text, "bing-engine=blocked") {
+		t.Fatalf("want an every-engine-failed error naming the engines, got isError=%v %s", r.IsError, text)
+	}
+}
+
+// A wrong key in routed mode falls back to the next provider, and the key
+// never reaches the result or the routing metadata.
+func TestDegoog899_AuthErrorRoutedFallsBack_E2E(t *testing.T) {
+	f, base := newDegoog899Fake(t, true, "right-key")
+	searx := newSearXNG899Fake(t)
+	const wrong = "wrong-key-routed-e2e"
+	h := newProviderHarness(t, degoog899Env(t, "DEGOOG_URL="+base, "DEGOOG_API_KEY="+wrong, "SEARXNG_URL="+searx, "SEARCH_ROUTING=degoog,searxng"))
+	defer h.shutdown()
+	h.initialize(t)
+
+	raw := h.callTool(t, "web_search", map[string]any{"query": "degoog899 auth routed", "num_results": 3})
+	if strings.Contains(string(raw), wrong) {
+		t.Errorf("key leaked in the tool result: %s", raw)
+	}
+	var r degoog899Result
+	if err := json.Unmarshal(raw, &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.IsError || r.Meta.Routing.ProviderUsed != "searxng" || !r.Meta.Routing.Fallback {
+		t.Errorf("want fallback to searxng, got isError=%v routing=%+v", r.IsError, r.Meta.Routing)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.auths) == 0 || f.auths[0] != "Bearer "+wrong {
+		t.Errorf("degoog was not tried first with the Bearer key: %v", f.auths)
+	}
+}
+
 // Runs only when real local instances are given. The fallback target is a
 // local fake SearXNG, so the result never depends on a public engine.
 func TestDegoog899_LiveInstances_E2E(t *testing.T) {
