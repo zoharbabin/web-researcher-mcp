@@ -169,6 +169,28 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 		}
 	})
 
+	t.Run("empty_refill_not_replaced", func(t *testing.T) {
+		// /2 is blocked. Its refill /4.pdf scrapes as an empty success, so it
+		// is listed, not counted as replaced, and not refilled again.
+		out, hits, base := call(t, map[int]string{2: "403", 4: "scan"}, "Eiffel Tower empty refill", 3)
+		refillE2EPaths(t, "sources", out["sources"], base, "/1", "/3")
+		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/4.pdf")
+		if failures, _ := out["scrapeFailures"].([]any); len(failures) == 2 {
+			if m, _ := failures[1].(map[string]any); m["kind"] != "content_empty" {
+				t.Errorf("/4.pdf kind = %v, want content_empty", m["kind"])
+			}
+		}
+		if out["status"] != "partial" {
+			t.Errorf("status = %v, want partial", out["status"])
+		}
+		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 0, "urlsScraped": 2, "urlsFailed": 2})
+		for i := 5; i <= 10; i++ {
+			if n := hits(i); n != 0 {
+				t.Errorf("/%d fetched %d times, want 0", i, n)
+			}
+		}
+	})
+
 	t.Run("rank_order_with_mixed_failures", func(t *testing.T) {
 		// #1 blocked and #3 empty in wave 1. Wave 2 adds /4 and /5, appended
 		// after /2, so delivered sources stay in rank order.

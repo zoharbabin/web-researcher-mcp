@@ -630,7 +630,7 @@ type PipelineSummary struct {
 6. If `filter_by_query`: extract keywords, remove sources below relevance threshold. A dropped source is never refilled
 7. Combine content, truncate to `total_max_length`
 8. Return structured result with scores and metadata; if a single source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length, add `qualityDominanceWarning` naming that source's URL (#667)
-9. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic — no LLM; `GENERATIVE_UI_ENABLED`, default off) — both derived purely from the quality scores already computed, with no extra scoring pass and no model call
+9. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic, no LLM; `GENERATIVE_UI_ENABLED`, default off). Both are derived purely from the quality scores already computed, with no extra scoring pass and no model call
 
 ### Status and refill (#900)
 

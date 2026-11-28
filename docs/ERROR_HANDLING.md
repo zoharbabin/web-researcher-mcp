@@ -100,7 +100,7 @@ Each tier uses these to create appropriately-typed errors:
 | `validationError(url, tier, cause, detail)` | `ErrValidation` | Pipeline chokepoint on bad scheme/host, SSRF denial, allowlist |
 | `blockedError(url, tier, cause, detail)` | `ErrBlocked` | stealth/html on remote HTTP 403 |
 | `browserError(url, cause, detail)` | `ErrBrowser` | browser tier on init/launch failure |
-| `contentError(url, detail)` | `ErrContent` | Pipeline when all tiers extract nothing; `emptyPageError` (`search_and_scrape`) for a page that scraped with empty content |
+| `contentError(url, detail)` | `ErrContent` | Pipeline when all tiers extract nothing |
 | `authError(url, tier, statusCode)` | `ErrAuth` | stealth/html on 401 |
 | `rateLimitError(url, tier)` | `ErrRateLimit` | Any tier on 429 |
 | `notFoundError(url, tier, statusCode)` | `ErrNotFound` | stealth/html/browser on 404/410 |

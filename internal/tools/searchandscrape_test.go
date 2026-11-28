@@ -463,6 +463,32 @@ func TestSearchAndScrapeRefill_OneWaveOnly(t *testing.T) {
 	assertUntouched(t, hits, "/6")
 }
 
+// TestSearchAndScrapeRefill_EmptyRefillNotReplaced (#900): a refill that
+// scrapes as an empty success (a scanned PDF at a .pdf URL, which the
+// pipeline needs to pick the PDF parser) is listed as content_empty, is
+// not counted in urlsReplaced, and is not refilled again.
+func TestSearchAndScrapeRefill_EmptyRefillNotReplaced(t *testing.T) {
+	base, hits := refillOrigin(t, map[string]string{"/1": "ok", "/2": "403", "/3": "ok", "/4.pdf": "scan", "/5": "ok"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4.pdf", "/5")}
+	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+	checkRefillInvariants(t, out, 3)
+	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/1", "/3"})
+	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/2", "/4.pdf"})
+	if f := out["scrapeFailures"].([]any)[1].(map[string]any); f["reason"] != scannedPDFReason {
+		t.Errorf("/4.pdf reason = %v, want %q (an empty success, not a pipeline error)", f["reason"], scannedPDFReason)
+	} else if f["kind"] != "content_empty" {
+		t.Errorf("/4.pdf kind = %v, want content_empty", f["kind"])
+	}
+	if got := summaryInt(t, out, "urlsReplaced"); got != 0 {
+		t.Errorf("urlsReplaced = %d, want 0", got)
+	}
+	if out["status"] != "partial" {
+		t.Errorf("status = %v, want partial", out["status"])
+	}
+	assertUntouched(t, hits, "/5")
+}
+
 // TestSearchAndScrapeRefill_DuplicateURLNotRetried (#900): a URL the search
 // returns twice is tried once, so a refill never repeats a failed page.
 func TestSearchAndScrapeRefill_DuplicateURLNotRetried(t *testing.T) {
