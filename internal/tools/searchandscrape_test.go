@@ -348,6 +348,37 @@ func TestSearchAndScrapeRefill_NoPoolMatchesToday(t *testing.T) {
 	})
 }
 
+// TestSearchAndScrapeRefill_ShortSearchStatus (#900): when the search returns
+// fewer results than num_results, status is judged against the results it
+// returned. Every one readable is complete; any failure is partial.
+func TestSearchAndScrapeRefill_ShortSearchStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name, second string
+		wantStatus   string
+		wantScraped  int
+		wantFailed   int
+	}{
+		{"all readable is complete", "ok", "complete", 2, 0},
+		{"one failure is partial", "403", "partial", 1, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, _ := refillOrigin(t, map[string]string{"/1": "ok", "/2": tc.second})
+			p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2")}
+			out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+			checkRefillInvariants(t, out, 3)
+			if out["status"] != tc.wantStatus {
+				t.Errorf("status = %v, want %s", out["status"], tc.wantStatus)
+			}
+			for key, want := range map[string]int{"urlsScraped": tc.wantScraped, "urlsFailed": tc.wantFailed, "urlsSearched": 2, "urlsReplaced": 0} {
+				if got := summaryInt(t, out, key); got != want {
+					t.Errorf("summary.%s = %d, want %d", key, got, want)
+				}
+			}
+		})
+	}
+}
+
 // TestSearchAndScrapeRefill_FilterDropNotRefilled (#900): a readable page that
 // filter_by_query drops is the caller's choice, not a failure. It is never
 // refilled and does not lower status.

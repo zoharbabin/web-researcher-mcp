@@ -82,6 +82,22 @@ func checkLiveStatusRule(t *testing.T, out map[string]any, n, candidates int) {
 	}
 }
 
+// checkLiveStatusOneWay checks the parts of the status rule that hold when
+// the test can't count unique candidates. A real provider can repeat URLs, and
+// the handler judges status on the deduped list, not on urlsSearched.
+func checkLiveStatusOneWay(t *testing.T, out map[string]any, n int) {
+	t.Helper()
+	scraped := summaryInt(t, out, "urlsScraped")
+	switch status := out["status"]; {
+	case scraped == 0 && status != "failed":
+		t.Errorf("status = %v, want failed (urlsScraped 0)", status)
+	case scraped == n && status != "complete":
+		t.Errorf("status = %v, want complete (urlsScraped %d == num_results)", status, n)
+	case scraped > 0 && status == "failed":
+		t.Errorf("status = failed, but urlsScraped is %d", scraped)
+	}
+}
+
 func logLiveRefill(t *testing.T, out map[string]any) {
 	t.Helper()
 	summary, _ := out["summary"].(map[string]any)
@@ -152,7 +168,7 @@ func TestSearchAndScrapeRefill_Live(t *testing.T) {
 		logLiveRefill(t, out)
 
 		checkRefillInvariants(t, out, 5)
-		checkLiveStatusRule(t, out, 5, min(summaryInt(t, out, "urlsSearched"), 5+refillExtra))
+		checkLiveStatusOneWay(t, out, 5)
 	})
 }
 
@@ -178,6 +194,13 @@ var refillEvalQueries = []string{
 // query. It needs real network access and skips when DuckDuckGo is
 // unreachable or throttles most queries. Pass: delivered is never above 3, and
 // is exactly 3 on at least 80% of the queries that got search results.
+//
+// The control is the baseline: delivered minus replaced is what the tool would
+// have returned with no refill. The refill check looks only at queries with at
+// least one failed page (urlsFailed > 0) and a refill pool (urlsSearched >
+// 3): on at least 80% of them the refill must bring delivered back to 3. The
+// test skips, not passes, when no query needed a refill, since then it showed
+// nothing about the refill.
 func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	lookupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -255,21 +278,41 @@ func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 		t.Skipf("only %d of %d queries got search results (DuckDuckGo throttling), too few to judge", len(rows), len(refillEvalQueries))
 	}
 
-	full := 0
+	full, baselineFull := 0, 0
+	needed, recovered := 0, 0
 	var b strings.Builder
-	fmt.Fprintf(&b, "\n%-48s %8s %9s %8s %6s %-8s %7s  %s\n", "query", "searched", "delivered", "replaced", "failed", "status", "ms", "failure kinds")
+	fmt.Fprintf(&b, "\n%-48s %8s %9s %8s %8s %6s %-8s %7s  %s\n", "query", "searched", "delivered", "baseline", "replaced", "failed", "status", "ms", "failure kinds")
 	for _, r := range rows {
-		fmt.Fprintf(&b, "%-48.48s %8d %9d %8d %6d %-8s %7.0f  %s\n", r.query, r.searched, r.delivered, r.replaced, r.failed, r.status, r.ms, strings.Join(r.kinds, ","))
+		baseline := r.delivered - r.replaced
+		fmt.Fprintf(&b, "%-48.48s %8d %9d %8d %8d %6d %-8s %7.0f  %s\n", r.query, r.searched, r.delivered, baseline, r.replaced, r.failed, r.status, r.ms, strings.Join(r.kinds, ","))
 		if r.delivered > n {
 			t.Errorf("%q delivered %d, want at most %d", r.query, r.delivered, n)
 		}
 		if r.delivered == n {
 			full++
 		}
+		if baseline == n {
+			baselineFull++
+		}
+		if r.failed > 0 && r.searched > n {
+			needed++
+			if r.delivered == n {
+				recovered++
+			}
+		}
 	}
-	fmt.Fprintf(&b, "delivered == %d on %d of %d queries (%.0f%%), %d excluded\n", n, full, len(rows), 100*float64(full)/float64(len(rows)), skipped)
+	pct := func(a, b int) float64 { return 100 * float64(a) / float64(b) }
+	fmt.Fprintf(&b, "delivered == %d on %d of %d queries (%.0f%%), baseline without refill %d of %d (%.0f%%), %d excluded\n",
+		n, full, len(rows), pct(full, len(rows)), baselineFull, len(rows), pct(baselineFull, len(rows)), skipped)
+	fmt.Fprintf(&b, "refill recovered %d of %d queries with a failed page and a refill pool\n", recovered, needed)
 	t.Log(b.String())
 	if float64(full) < 0.8*float64(len(rows)) {
 		t.Errorf("delivered == %d on only %d of %d queries, want at least 80%%", n, full, len(rows))
+	}
+	if needed == 0 {
+		t.Skip("no query had a failed page with a refill pool, so this run did not exercise the refill")
+	}
+	if float64(recovered) < 0.8*float64(needed) {
+		t.Errorf("refill recovered only %d of %d queries with a failed page, want at least 80%%", recovered, needed)
 	}
 }
