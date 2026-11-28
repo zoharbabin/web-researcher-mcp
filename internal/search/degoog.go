@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -37,6 +39,7 @@ const (
 // Safe for concurrent use: fields are read-only after construction.
 type DegoogProvider struct {
 	baseURL string // no trailing slash
+	host    string // hostname of baseURL, redacted from transport errors
 	apiKey  string // "" => no Authorization header
 	deps    Deps
 }
@@ -47,7 +50,11 @@ var _ Provider = (*DegoogProvider)(nil)
 // (for example http://localhost:4444). The API key is sent only as a Bearer
 // token and never appears in errors.
 func NewDegoogProvider(baseURL, apiKey string, deps Deps) *DegoogProvider {
-	return &DegoogProvider{baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, deps: deps}
+	p := &DegoogProvider{baseURL: strings.TrimRight(baseURL, "/"), apiKey: apiKey, deps: deps}
+	if u, err := url.Parse(p.baseURL); err == nil {
+		p.host = u.Hostname()
+	}
+	return p
 }
 
 func (d *DegoogProvider) Name() string { return "degoog" }
@@ -181,7 +188,7 @@ func (d *DegoogProvider) search(ctx context.Context, q url.Values) (*degoogRespo
 
 	resp, err := d.deps.HTTPClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("degoog: request failed: %w", degoogTransportCause(err))
+		return nil, fmt.Errorf("degoog: request failed: %w", degoogTransportCause(err, d.host))
 	}
 	defer resp.Body.Close()
 
@@ -247,7 +254,10 @@ func (d *DegoogProvider) checkEngines(typ string, timings []degoogTiming, usable
 	}
 	switch {
 	case len(failed) == len(timings) && allRateLimited:
-		return &degoogEngineError{msg: "degoog: no results for type " + typ + "; all engines rate limited (" + d.engineList(failed) + ")"}
+		// Keep "rate limited" out of the text: the tool layer would map it to
+		// a generic "wait 60 seconds", but degoog caches a failed engine run
+		// for 2 minutes, so an earlier retry gets the same failure.
+		return &degoogEngineError{msg: "degoog: no results for type " + typ + "; every engine is throttled (" + d.engineList(failed) + "). degoog caches this failure for about 2 minutes, so retry after that or use another provider"}
 	case len(failed) == len(timings):
 		return &degoogEngineError{msg: "degoog: no results for type " + typ + "; every engine failed (" + d.engineList(failed) + ")"}
 	case len(failed) > 0:
@@ -270,11 +280,10 @@ func (d *DegoogProvider) engineList(ts []degoogTiming) string {
 			parts = append(parts, fmt.Sprintf("+%d more", len(ts)-degoogMaxListed))
 			break
 		}
-		name := t.ID
+		name := d.safeToken(t.ID)
 		if name == "" {
-			name = t.Name
+			name = d.safeToken(t.Name)
 		}
-		name = d.safeToken(name)
 		if name == "" {
 			name = "unknown"
 		}
@@ -310,10 +319,11 @@ func (e *degoogEngineError) Error() string { return e.msg }
 func (e *degoogEngineError) Unwrap() error { return circuit.ErrNonTripping }
 
 // degoogTransportCause keeps the cause of a transport error but drops the
-// request URL (the user's query and the instance host) and the dialed
-// address, so neither reaches LLM-facing text. It also stops a query such as
-// "401k quota" from matching the tool layer's auth or rate-limit checks.
-func degoogTransportCause(err error) error {
+// request URL (the user's query), the dialed address, certificate names and
+// the instance host, so none of them reaches LLM-facing text. It also stops a
+// query or host such as "401k quota" from matching the tool layer's auth or
+// rate-limit checks.
+func degoogTransportCause(err error, host string) error {
 	err = stripURLError(err)
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
@@ -322,9 +332,19 @@ func degoogTransportCause(err error) error {
 	if errors.As(err, &dnsErr) {
 		return errors.New("could not resolve the DEGOOG_URL host")
 	}
+	var certErr *tls.CertificateVerificationError
+	var hostErr x509.HostnameError
+	if errors.As(err, &certErr) || errors.As(err, &hostErr) {
+		return errors.New("TLS certificate check failed for the DEGOOG_URL host")
+	}
 	var opErr *net.OpError
 	if errors.As(err, &opErr) && opErr.Err != nil {
-		return opErr.Err
+		err = opErr.Err
+	}
+	// Other errors can still name the host, for example the SSRF-safe
+	// dialer's "no IP addresses found for <host>".
+	if host != "" && strings.Contains(err.Error(), host) {
+		return errors.New(strings.ReplaceAll(err.Error(), host, "the DEGOOG_URL host"))
 	}
 	return err
 }

@@ -52,8 +52,8 @@ type imageSearchInput struct {
 	DominantColor string `json:"dominant_color,omitempty" jsonschema:"Filter by dominant color. Google/SearchAPI only — Brave ignores it."`
 	FileType      string `json:"file_type,omitempty" jsonschema:"Filter by file format. Google/SearchAPI only — Brave ignores it."`
 	Safe          string `json:"safe,omitempty" jsonschema:"SafeSearch level. Default: medium. On Brave images only off and strict apply (any non-off maps to strict)."`
-	Country       string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave and Google."`
-	Language      string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave (search_lang) and Google (lr)."`
+	Country       string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave, Google and degoog (region)."`
+	Language      string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave (search_lang), Google (lr) and degoog (lang)."`
 	Provider      string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
 }
 

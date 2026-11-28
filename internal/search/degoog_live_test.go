@@ -3,10 +3,12 @@
 package search
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -202,66 +204,215 @@ var degoogEvalCases = []degoogEvalCase{
 	{"images", "golden gate bridge sunset"},
 	{"images", "red panda"},
 	{"images", "mount fuji autumn"},
+	{"images", "eiffel tower at night"},
+	{"images", "golden retriever puppy"},
+	{"images", "aurora borealis iceland"},
 	{"news", "federal reserve interest rates"},
 	{"news", "nasa artemis mission"},
 	{"news", "european union climate policy"},
 }
 
-// evalDegoogCase runs one case and returns "" on pass, or the failure reason.
-// Every URL field must be absolute http(s) and never an instance proxy path.
-func evalDegoogCase(ctx context.Context, p *DegoogProvider, c degoogEvalCase) (n int, fail string) {
-	var bad []string
-	chk := func(field, v string, required bool) {
-		switch {
-		case v == "" && required:
-			bad = append(bad, field+" empty")
-		case v == "":
-		case absHTTPURL(v) == "":
-			bad = append(bad, field+" not absolute: "+v)
-		case strings.Contains(v, "/api/proxy/"):
-			bad = append(bad, field+" is a proxy path: "+v)
+// degoogEvalMinPerType is the fewest scored cases each type needs, so a type
+// that the instance never served cannot hide behind the other two.
+const degoogEvalMinPerType = 2
+
+// degoogEvalSafes are the image safe settings tried in order. DuckDuckGo
+// Images has answered ok with 0 rows for one setting and served another.
+var degoogEvalSafes = []string{"", "off", "medium"}
+
+// degoogCapture keeps the last raw reply body the provider received, so the
+// eval compares the mapped output with the exact reply it came from. The eval
+// runs cases one at a time, so no lock is needed.
+type degoogCapture struct {
+	base http.RoundTripper
+	body []byte
+}
+
+func (c *degoogCapture) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.body = nil
+	resp, err := c.base.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	b, err := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if err != nil {
+		return nil, err
+	}
+	c.body = b
+	resp.Body = io.NopCloser(bytes.NewReader(b))
+	return resp, nil
+}
+
+// degoogFidelity counts, per field, how many mapped values equal the value
+// expected from the raw reply.
+type degoogFidelity map[string]*[2]int // field -> {match, total}
+
+func (f degoogFidelity) check(bad *[]string, field string, i int, got, want string) {
+	c := f[field]
+	if c == nil {
+		c = &[2]int{}
+		f[field] = c
+	}
+	c[1]++
+	if got == want {
+		c[0]++
+		return
+	}
+	*bad = append(*bad, fmt.Sprintf("%s[%d] = %q, want %q", field, i, degoogCut(got), degoogCut(want)))
+}
+
+func (f degoogFidelity) String() string {
+	var parts []string
+	for _, k := range []string{"count", "URL", "Title", "Snippet", "Source", "Link", "ThumbnailLink"} {
+		if c := f[k]; c != nil {
+			parts = append(parts, fmt.Sprintf("%s %d/%d", k, c[0], c[1]))
 		}
 	}
+	return strings.Join(parts, ", ")
+}
+
+func degoogCut(s string) string {
+	if len(s) > 80 {
+		return s[:80] + "..."
+	}
+	return s
+}
+
+// degoogRawRows decodes the raw reply without the provider's own structs, so
+// a wrong JSON tag in the provider cannot hide on both sides.
+func degoogRawRows(body []byte) (rows []map[string]any, timings []map[string]any, err error) {
+	var raw struct {
+		Results       []map[string]any `json:"results"`
+		EngineTimings []map[string]any `json:"engineTimings"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, nil, err
+	}
+	return raw.Results, raw.EngineTimings, nil
+}
+
+func degoogStr(row map[string]any, k string) string {
+	s, _ := row[k].(string)
+	return s
+}
+
+// degoogWantImage is the original URL behind a raw imageUrl or thumbnail: the
+// url= value of a /api/proxy/image path, or the value itself when absolute.
+func degoogWantImage(v string) string {
+	u, err := url.Parse(strings.TrimSpace(v))
+	if err != nil {
+		return ""
+	}
+	if strings.HasSuffix(u.Path, "/api/proxy/image") {
+		return absHTTPURL(u.Query().Get("url"))
+	}
+	return absHTTPURL(v)
+}
+
+// degoogEvalRequired lists the fields that must be non-empty per type.
+var degoogEvalRequired = map[string]map[string]bool{
+	"web":    {"URL": true, "Title": true},
+	"images": {"Link": true},
+	"news":   {"URL": true, "Title": true, "Source": true},
+}
+
+type degoogEvalResult struct {
+	raw, mapped int
+	err         error
+	bad         []string
+	timings     []map[string]any
+}
+
+// evalDegoogCase runs one case and compares the mapped output, field by field
+// and in order, with the raw reply the provider received. Rows the provider
+// must drop (no absolute http(s) URL) are dropped from the expected list too.
+func evalDegoogCase(ctx context.Context, p *DegoogProvider, capt *degoogCapture, fid degoogFidelity, c degoogEvalCase, safe string) degoogEvalResult {
+	const limit = 5
+	var res degoogEvalResult
+	var mapped [][]string // per row: the compared field values, in fields order
+	var fields []string
 	switch c.typ {
 	case "web":
-		res, err := p.Web(ctx, WebSearchParams{Query: c.query, NumResults: 5})
-		if err != nil {
-			return 0, "error: " + err.Error()
-		}
-		n = len(res)
-		for _, r := range res {
-			chk("URL", r.URL, true)
+		fields = []string{"URL", "Title", "Snippet"}
+		out, err := p.Web(ctx, WebSearchParams{Query: c.query, NumResults: limit})
+		res.err = err
+		for _, r := range out {
+			mapped = append(mapped, []string{r.URL, r.Title, r.Snippet})
 		}
 	case "images":
-		res, err := p.Images(ctx, ImageSearchParams{Query: c.query, NumResults: 5})
-		if err != nil {
-			return 0, "error: " + err.Error()
-		}
-		n = len(res)
-		for _, r := range res {
-			chk("Link", r.Link, true)
-			chk("ThumbnailLink", r.ThumbnailLink, true)
+		fields = []string{"Link", "ThumbnailLink", "URL", "Title"}
+		out, err := p.Images(ctx, ImageSearchParams{Query: c.query, NumResults: limit, Safe: safe})
+		res.err = err
+		for _, r := range out {
+			mapped = append(mapped, []string{r.Link, r.ThumbnailLink, r.ContextLink, r.Title})
 		}
 	case "news":
-		res, err := p.News(ctx, NewsSearchParams{Query: c.query, NumResults: 5})
-		if err != nil {
-			return 0, "error: " + err.Error()
+		fields = []string{"URL", "Title", "Snippet", "Source"}
+		out, err := p.News(ctx, NewsSearchParams{Query: c.query, NumResults: limit})
+		res.err = err
+		for _, r := range out {
+			mapped = append(mapped, []string{r.URL, r.Title, r.Snippet, r.Source})
 		}
-		n = len(res)
-		for _, r := range res {
-			chk("URL", r.URL, true)
-			if r.Source == "" {
-				bad = append(bad, "Source empty for "+r.URL)
+	}
+	res.mapped = len(mapped)
+
+	rows, timings, perr := degoogRawRows(capt.body)
+	res.raw, res.timings = len(rows), timings
+	if perr != nil {
+		res.bad = append(res.bad, "raw reply did not parse: "+perr.Error())
+		return res
+	}
+	var want [][]string
+	for _, row := range rows {
+		snippet := degoogStr(row, "snippet")
+		if snippet == "" {
+			snippet = degoogStr(row, "content")
+		}
+		switch c.typ {
+		case "web":
+			if u := absHTTPURL(degoogStr(row, "url")); u != "" {
+				want = append(want, []string{u, degoogStr(row, "title"), snippet})
+			}
+		case "images":
+			if l := degoogWantImage(degoogStr(row, "imageUrl")); l != "" {
+				want = append(want, []string{l, degoogWantImage(degoogStr(row, "thumbnail")), absHTTPURL(degoogStr(row, "url")), degoogStr(row, "title")})
+			}
+		case "news":
+			if u := absHTTPURL(degoogStr(row, "url")); u != "" {
+				want = append(want, []string{u, degoogStr(row, "title"), snippet, degoogStr(row, "source")})
 			}
 		}
 	}
-	if n == 0 {
-		return 0, "no results"
+	if len(want) > limit {
+		want = want[:limit]
 	}
-	if len(bad) > 0 {
-		return n, strings.Join(bad, "; ")
+	if res.err != nil {
+		if len(want) > 0 {
+			res.bad = append(res.bad, fmt.Sprintf("error with %d usable raw rows: %v", len(want), res.err))
+		}
+		return res
 	}
-	return n, ""
+	fid.check(&res.bad, "count", 0, strconv.Itoa(len(mapped)), strconv.Itoa(len(want)))
+	for i := 0; i < min(len(mapped), len(want)); i++ {
+		for j, field := range fields {
+			fid.check(&res.bad, field, i, mapped[i][j], want[i][j])
+		}
+		for j, field := range fields {
+			v := mapped[i][j]
+			if strings.Contains(v, "/api/proxy/") {
+				res.bad = append(res.bad, fmt.Sprintf("%s[%d] is a proxy path: %s", field, i, v))
+			}
+			// Equal to raw is not enough: these fields must also be present.
+			if v == "" && degoogEvalRequired[c.typ][field] {
+				res.bad = append(res.bad, fmt.Sprintf("%s[%d] is empty", field, i))
+			}
+		}
+	}
+	if len(mapped) == 0 && len(want) == 0 {
+		res.bad = append(res.bad, "no results")
+	}
+	return res
 }
 
 func TestDegoogProviderLiveEval(t *testing.T) {
@@ -269,39 +420,67 @@ func TestDegoogProviderLiveEval(t *testing.T) {
 	if base == "" {
 		t.Skip("DEGOOG_URL not set")
 	}
-	p := degoogLiveProvider(base)
+	capt := &degoogCapture{base: http.DefaultTransport}
+	p := NewDegoogProvider(base, os.Getenv("DEGOOG_API_KEY"), Deps{
+		HTTPClient: &http.Client{Timeout: 60 * time.Second, Transport: capt},
+		Breaker:    circuit.New(circuit.Config{FailureThreshold: 5, ResetTimeout: 60}),
+	})
 	ctx := context.Background()
+	fid := degoogFidelity{}
 
+	type tally struct{ passed, failed, upstream int }
+	perType := map[string]*tally{"web": {}, "images": {}, "news": {}}
 	var table strings.Builder
-	table.WriteString("\n| # | type | query | raw | mapped | verdict |\n|---|---|---|---|---|---|\n")
-	passed, failed, upstream := 0, 0, 0
+	table.WriteString("\n| # | type | query | safe | raw | mapped | verdict |\n|---|---|---|---|---|---|---|\n")
 	for i, c := range degoogEvalCases {
-		raw, timings := degoogRawFetch(t, base, c.query, c.typ)
-		n, fail := evalDegoogCase(ctx, p, c)
+		safes := []string{""}
+		if c.typ == "images" {
+			safes = degoogEvalSafes
+		}
+		var r degoogEvalResult
+		var safe string
+		for _, safe = range safes {
+			r = evalDegoogCase(ctx, p, capt, fid, c, safe)
+			time.Sleep(500 * time.Millisecond) // stay under upstream engine rate limits
+			// Retry another safe setting only when the instance served nothing.
+			if !(r.raw == 0 && r.mapped == 0 && errors.Is(r.err, circuit.ErrNonTripping)) {
+				break
+			}
+		}
+		tl := perType[c.typ]
 		verdict := "PASS"
 		switch {
-		case fail == "":
-			passed++
-		case raw == 0 && n == 0 && strings.HasPrefix(fail, "error: degoog: "):
-			// The instance itself returned nothing (for example its only image
-			// engine was blocked) and the provider reported that as an error,
-			// as designed. This is upstream availability, not a mapping fault.
-			upstream++
-			verdict = fmt.Sprintf("UPSTREAM (instance returned 0 rows, engines %+v)", timings)
+		case r.raw == 0 && r.mapped == 0 && errors.Is(r.err, circuit.ErrNonTripping):
+			// The instance itself returned no rows and the provider reported an
+			// engine error, as designed. That is upstream availability, not a
+			// mapping fault, so it is reported but not scored.
+			tl.upstream++
+			verdict = fmt.Sprintf("UPSTREAM (instance returned 0 rows, engines %v)", r.timings)
+		case r.err == nil && len(r.bad) == 0:
+			tl.passed++
 		default:
-			failed++
-			verdict = "FAIL: " + fail
+			tl.failed++
+			reason := strings.Join(r.bad, "; ")
+			if reason == "" && r.err != nil {
+				reason = "error: " + r.err.Error()
+			}
+			verdict = "FAIL: " + reason
 		}
-		table.WriteString("| " + strconv.Itoa(i+1) + " | " + c.typ + " | " + c.query + " | " + strconv.Itoa(raw) + " | " + strconv.Itoa(n) + " | " + verdict + " |\n")
-		time.Sleep(500 * time.Millisecond) // stay under upstream engine rate limits
+		table.WriteString(fmt.Sprintf("| %d | %s | %s | %q | %d | %d | %s |\n", i+1, c.typ, c.query, safe, r.raw, r.mapped, verdict))
 	}
-	evaluated := passed + failed
-	t.Logf("%s\npass %d, fail %d, upstream-empty %d of %d. Pass rate over evaluated cases: %d/%d", table.String(), passed, failed, upstream, len(degoogEvalCases), passed, evaluated)
-	// Upstream-empty cases are reported but not scored. Require enough scored
-	// cases that the threshold means something.
-	if evaluated < len(degoogEvalCases)*4/5 {
-		t.Errorf("only %d of %d cases were scorable (instance returned nothing for the rest)", evaluated, len(degoogEvalCases))
+
+	passed, evaluated := 0, 0
+	var summary []string
+	for _, typ := range []string{"web", "images", "news"} {
+		tl := perType[typ]
+		passed += tl.passed
+		evaluated += tl.passed + tl.failed
+		summary = append(summary, fmt.Sprintf("%s %d/%d (upstream-empty %d)", typ, tl.passed, tl.passed+tl.failed, tl.upstream))
+		if tl.passed+tl.failed < degoogEvalMinPerType {
+			t.Errorf("%s: only %d scored cases, need %d (the instance returned nothing for the rest)", typ, tl.passed+tl.failed, degoogEvalMinPerType)
+		}
 	}
+	t.Logf("%s\nPass rate per type: %s. Overall %d/%d.\nField fidelity (mapped equals raw): %s", table.String(), strings.Join(summary, ", "), passed, evaluated, fid)
 	if evaluated > 0 && float64(passed)/float64(evaluated) < 0.90 {
 		t.Errorf("pass rate %d/%d is below the 90%% threshold", passed, evaluated)
 	}

@@ -374,7 +374,7 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 | `SEARCH_THIN_THRESHOLD` | Result count at or below which a routed search is retried once with stop words stripped | `1` |
 | `SEARXNG_BASIC_AUTH` | HTTP Basic credential `user:password` for a SearXNG behind Basic auth (malformed value fails startup; never logged) | — |
 | `SEARXNG_HEADERS` | Static request headers for SearXNG as comma-separated `Name: Value` pairs (no commas/newlines in a value; a custom `Authorization` overrides `SEARXNG_BASIC_AUTH`) | — |
-| `DEGOOG_URL` | Base URL of a self-hosted [degoog](https://github.com/degoog-org/degoog) instance, for example `http://localhost:4444` (no `/api` or `/search` path; a reverse-proxy base path is fine). Required when `SEARCH_PROVIDER=degoog`. Validated whenever set: absolute http(s), no credentials, query or fragment. A private or localhost address needs `ALLOW_PRIVATE_IPS=true` (see the note below) | — |
+| `DEGOOG_URL` | Base URL of a self-hosted [degoog](https://github.com/degoog-org/degoog) instance, for example `http://localhost:4444` (no `/api` or `/search` path; a reverse-proxy base path is fine). Required when `SEARCH_PROVIDER=degoog`. Validated whenever set: absolute http(s), no credentials, query or fragment. A private or localhost address needs `ALLOW_PRIVATE_IPS=true` (see `ALLOW_PRIVATE_IPS` under [Scraping](#scraping)) | — |
 | `DEGOOG_API_KEY` | degoog search API key, only when the instance turns on "Protect search routes". Sent as a Bearer token; never logged | — |
 | `CUSTOM_LENSES_PATH` | Directory of custom lens JSON files, loaded after (and able to override) the bundled lenses; schema-validated at startup. See `lenses/README.md` | — |
 

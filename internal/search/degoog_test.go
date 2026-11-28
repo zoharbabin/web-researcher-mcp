@@ -2,6 +2,8 @@ package search
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -196,23 +198,22 @@ func TestDegoogProvider_ImageRequest(t *testing.T) {
 			t.Parallel()
 			f, ts := newDegoogFake(t, jsonReply(200, degoogBody([]map[string]any{degoogFixedRow()}, []map[string]any{degoogTimingOK("ddg-images", 1)})))
 			p := newTestDegoog(ts.URL, "")
-			// A whitespace-only language and an empty country send neither param.
-			if _, err := p.Images(context.Background(), ImageSearchParams{Query: "cat", Safe: in, Size: "large", Type: "photo", Language: "  "}); err != nil {
+			if _, err := p.Images(context.Background(), ImageSearchParams{Query: "cat", Safe: in, Size: "large", Type: "photo", Language: "fr", Country: "de"}); err != nil {
 				t.Fatal(err)
 			}
 			q := f.last(t).URL.Query()
-			if q.Get("type") != "images" || q.Get("q") != "cat" {
-				t.Errorf("type=%q q=%q", q.Get("type"), q.Get("q"))
+			if q.Get("type") != "images" || q.Get("q") != "cat" || q.Get("lang") != "fr" || q.Get("region") != "de" {
+				t.Errorf("type=%q q=%q lang=%q region=%q", q.Get("type"), q.Get("q"), q.Get("lang"), q.Get("region"))
 			}
 			if _, ok := q["safeMode"]; ok != (want != "") || q.Get("safeMode") != want {
 				t.Errorf("safeMode = %q (present %v), want %q", q.Get("safeMode"), ok, want)
 			}
-			for _, k := range []string{"time", "page", "imgSize", "imgType", "lang", "region"} {
+			for _, k := range []string{"time", "page", "imgSize", "imgType"} {
 				if _, ok := q[k]; ok {
 					t.Errorf("%s must not be sent", k)
 				}
 			}
-			wantKeys := 2 // q, type
+			wantKeys := 4 // q, type, lang, region
 			if want != "" {
 				wantKeys++
 			}
@@ -231,19 +232,19 @@ func TestDegoogProvider_NewsRequest(t *testing.T) {
 			t.Parallel()
 			f, ts := newDegoogFake(t, jsonReply(200, degoogBody([]map[string]any{degoogFixedRow()}, []map[string]any{degoogTimingOK("ddg-news", 1)})))
 			p := newTestDegoog(ts.URL, "")
-			if _, err := p.News(context.Background(), NewsSearchParams{Query: "fed", Freshness: in, Safe: "strict", SortBy: "date", Offset: 3}); err != nil {
+			if _, err := p.News(context.Background(), NewsSearchParams{Query: "fed", Freshness: in, Safe: "strict", SortBy: "date", Offset: 3, Language: "fr", Country: "de"}); err != nil {
 				t.Fatal(err)
 			}
 			q := f.last(t).URL.Query()
-			if q.Get("type") != "news" || q.Get("q") != "fed" || q.Get("time") != want {
-				t.Errorf("type=%q q=%q time=%q, want time %q", q.Get("type"), q.Get("q"), q.Get("time"), want)
+			if q.Get("type") != "news" || q.Get("q") != "fed" || q.Get("time") != want || q.Get("lang") != "fr" || q.Get("region") != "de" {
+				t.Errorf("type=%q q=%q time=%q lang=%q region=%q, want time %q", q.Get("type"), q.Get("q"), q.Get("time"), q.Get("lang"), q.Get("region"), want)
 			}
-			for _, k := range []string{"safeMode", "page", "sort", "lang", "region"} {
+			for _, k := range []string{"safeMode", "page", "sort"} {
 				if _, ok := q[k]; ok {
 					t.Errorf("%s must not be sent", k)
 				}
 			}
-			wantKeys := 2 // q, type
+			wantKeys := 4 // q, type, lang, region
 			if want != "" {
 				wantKeys++
 			}
@@ -251,6 +252,33 @@ func TestDegoogProvider_NewsRequest(t *testing.T) {
 				t.Errorf("got %d params, want %d: %v", len(q), wantKeys, q)
 			}
 		})
+	}
+}
+
+// A whitespace-only language and an empty country send neither param.
+func TestDegoogProvider_BlankLangRegionNotSent(t *testing.T) {
+	t.Parallel()
+	f, ts := newDegoogFake(t, jsonReply(200, degoogBody([]map[string]any{degoogFixedRow()}, []map[string]any{degoogTimingOK("e", 1)})))
+	p := newTestDegoog(ts.URL, "")
+	for _, op := range degoogOps {
+		var err error
+		switch op {
+		case OpImages:
+			_, err = p.Images(context.Background(), ImageSearchParams{Query: "q", Language: "  "})
+		case OpNews:
+			_, err = p.News(context.Background(), NewsSearchParams{Query: "q", Language: "  "})
+		default:
+			_, err = p.Web(context.Background(), WebSearchParams{Query: "q", Language: "  "})
+		}
+		if err != nil {
+			t.Fatalf("%s: %v", op, err)
+		}
+		q := f.last(t).URL.Query()
+		for _, k := range []string{"lang", "region"} {
+			if _, ok := q[k]; ok {
+				t.Errorf("%s: %s must not be sent", op, k)
+			}
+		}
 	}
 }
 
@@ -497,7 +525,9 @@ func TestDegoogProvider_ErrorMapping(t *testing.T) {
 		{name: "no engine ran", status: 200, body: degoogBody(nil, nil), want: "no engine ran for type %s; install or enable", nonTripping: true},
 		{name: "engineTimings missing", status: 200, body: `{"results":[]}`, want: "no engine ran for type %s", nonTripping: true},
 		{name: "all rate limited", status: 200, body: degoogBody(nil, []map[string]any{degoogTimingFail("ddg", "rate_limited"), degoogTimingFail("brave-engine", "rate_limited")}),
-			want: "no results for type %s; all engines rate limited (ddg=rate_limited, brave-engine=rate_limited)", nonTripping: true},
+			want: "no results for type %s; every engine is throttled (ddg=rate_limited, brave-engine=rate_limited). degoog caches this failure for about 2 minutes", nonTripping: true,
+			// The tool layer turns these words into a generic "wait 60 seconds".
+			notWant: []string{"rate limited", "429", "quota"}},
 		{name: "all failed mixed", status: 200, body: degoogBody(nil, []map[string]any{degoogTimingFail("bing", "blocked"), degoogTimingFail("startpage", "captcha")}),
 			want: "every engine failed (bing=blocked, startpage=captcha)", nonTripping: true, notWant: []string{"rate limited", "429", "403"}},
 		{name: "ok with zero plus failure", status: 200, body: degoogBody(nil, []map[string]any{degoogTimingOK("wiki", 0), degoogTimingFail("bing", "timeout")}),
@@ -648,7 +678,9 @@ func TestDegoogProvider_EngineTokensSanitized(t *testing.T) {
 	timings = append(timings, map[string]any{"id": "evil\nengine; rm -rf /" + strings.Repeat("x", 80), "status": "blocked\r\n"})
 	timings = append(timings, map[string]any{"name": "Only Name", "status": "captcha"})
 	timings = append(timings, map[string]any{"status": "timeout"})
-	for i := 0; i < 10; i++ {
+	// An id that sanitizes to nothing falls back to the name.
+	timings = append(timings, map[string]any{"id": "引擎", "name": "Bing", "status": "blocked"})
+	for i := 0; i < 9; i++ {
 		timings = append(timings, degoogTimingFail(fmt.Sprintf("e%d", i), "network"))
 	}
 	_, ts := newDegoogFake(t, jsonReply(200, degoogBody(nil, timings)))
@@ -663,7 +695,7 @@ func TestDegoogProvider_EngineTokensSanitized(t *testing.T) {
 			t.Errorf("unsafe characters kept in %q", tok)
 		}
 	}
-	for _, want := range []string{"evilenginerm-rf", "=blocked", "OnlyName=captcha", "unknown=timeout", "+5 more"} {
+	for _, want := range []string{"evilenginerm-rf", "=blocked", "OnlyName=captcha", "unknown=timeout", "Bing=blocked", "+5 more"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("error %q lacks %q", msg, want)
 		}
@@ -907,19 +939,56 @@ func (f degoogRT) RoundTrip(r *http.Request) (*http.Response, error) { return f(
 
 func TestDegoogTransportCauseHidesHost(t *testing.T) {
 	t.Parallel()
-	cases := map[string]error{
-		"dns":  &net.DNSError{Err: "no such host", Name: "secret-host.internal", IsNotFound: true},
-		"dial": &net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("10.9.8.7"), Port: 4444}, Err: errors.New("connect: connection refused")},
+	const host = "auth401-quota.internal"
+	cert := &x509.Certificate{DNSNames: []string{"unauthorized.example"}}
+	cases := map[string]struct {
+		cause error
+		want  string
+	}{
+		"dns":  {&net.DNSError{Err: "no such host", Name: host, IsNotFound: true}, "could not resolve the DEGOOG_URL host"},
+		"dial": {&net.OpError{Op: "dial", Net: "tcp", Addr: &net.TCPAddr{IP: net.ParseIP("10.9.8.7"), Port: 4444}, Err: errors.New("connect: connection refused")}, "connect: connection refused"},
+		// The SSRF-safe dialer returns a plain error that names the host.
+		"ssrf no IP":  {fmt.Errorf("no IP addresses found for %s", host), "no IP addresses found for the DEGOOG_URL host"},
+		"cert verify": {&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: host}}, "TLS certificate check failed for the DEGOOG_URL host"},
+		"hostname":    {x509.HostnameError{Certificate: cert, Host: host}, "TLS certificate check failed for the DEGOOG_URL host"},
 	}
-	for name, cause := range cases {
-		client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) { return nil, cause })}
-		p := NewDegoogProvider("http://secret-host.internal:4444", "", Deps{HTTPClient: client, Breaker: circuit.New(circuit.Config{})})
+	for name, c := range cases {
+		client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) { return nil, c.cause })}
+		p := NewDegoogProvider("https://"+host+":4444", "", Deps{HTTPClient: client, Breaker: circuit.New(circuit.Config{})})
 		_, err := p.Web(context.Background(), WebSearchParams{Query: "q"})
 		if err == nil {
 			t.Fatalf("%s: want error", name)
 		}
-		if msg := err.Error(); strings.Contains(msg, "secret-host") || strings.Contains(msg, "10.9.8.7") || !strings.HasPrefix(msg, "degoog: request failed: ") {
-			t.Errorf("%s: %q", name, msg)
+		msg := err.Error()
+		if msg != "degoog: request failed: "+c.want {
+			t.Errorf("%s: got %q, want cause %q", name, msg, c.want)
 		}
+		for _, bad := range []string{host, "10.9.8.7", "401", "quota", "unauthorized"} {
+			if strings.Contains(msg, bad) {
+				t.Errorf("%s: %q contains %q", name, msg, bad)
+			}
+		}
+	}
+}
+
+// A real TLS handshake against a certificate for other names must not show
+// the instance host or the certificate's names.
+func TestDegoogProvider_TLSNameMismatchHidesHost(t *testing.T) {
+	t.Parallel()
+	ts := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(ts.Close)
+	tr := ts.Client().Transport.(*http.Transport).Clone()
+	addr := ts.Listener.Addr().String()
+	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, addr)
+	}
+	_, port, _ := net.SplitHostPort(addr)
+	p := NewDegoogProvider("https://degoog.internal.corp:"+port, "", Deps{HTTPClient: &http.Client{Transport: tr}, Breaker: circuit.New(circuit.Config{})})
+	_, err := p.Web(context.Background(), WebSearchParams{Query: "q"})
+	if err == nil {
+		t.Fatal("want TLS error")
+	}
+	if msg := err.Error(); msg != "degoog: request failed: TLS certificate check failed for the DEGOOG_URL host" {
+		t.Errorf("got %q", msg)
 	}
 }
