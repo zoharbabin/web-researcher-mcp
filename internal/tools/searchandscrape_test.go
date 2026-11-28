@@ -242,6 +242,18 @@ func assertPaths(t *testing.T, what string, got, want []string) {
 	}
 }
 
+// failureAt returns scrapeFailures[i]. A shorter list fails the test instead
+// of panicking, so one regression does not stop the rest of the package.
+func failureAt(t *testing.T, out map[string]any, i int) map[string]any {
+	t.Helper()
+	failures, _ := out["scrapeFailures"].([]any)
+	if i >= len(failures) {
+		t.Fatalf("scrapeFailures has %d entries, want at least %d: %v", len(failures), i+1, out["scrapeFailures"])
+	}
+	m, _ := failures[i].(map[string]any)
+	return m
+}
+
 func assertUntouched(t *testing.T, hits func(string) int32, paths ...string) {
 	t.Helper()
 	for _, p := range paths {
@@ -265,7 +277,7 @@ func TestSearchAndScrapeRefill_ReplacesFailedPage(t *testing.T) {
 	if out["status"] != "complete" {
 		t.Errorf("status = %v, want complete", out["status"])
 	}
-	if f := out["scrapeFailures"].([]any)[0].(map[string]any); f["kind"] != "blocked" {
+	if f := failureAt(t, out, 0); f["kind"] != "blocked" {
 		t.Errorf("failure kind = %v, want blocked", f["kind"])
 	}
 	for key, want := range map[string]int{"urlsReplaced": 1, "urlsScraped": 3, "urlsFailed": 1, "urlsSearched": 6} {
@@ -423,9 +435,9 @@ func TestSearchAndScrapeRefill_EmptyPagesListedAndRefilled(t *testing.T) {
 	checkRefillInvariants(t, out, 3)
 	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/1", "/4", "/5"})
 	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/2", "/scan.pdf"})
-	failures := out["scrapeFailures"].([]any)
+	failures, _ := out["scrapeFailures"].([]any)
 	for _, f := range failures {
-		m := f.(map[string]any)
+		m, _ := f.(map[string]any)
 		if m["kind"] != "content_empty" {
 			t.Errorf("%v kind = %v, want content_empty", m["url"], m["kind"])
 		}
@@ -433,7 +445,7 @@ func TestSearchAndScrapeRefill_EmptyPagesListedAndRefilled(t *testing.T) {
 			t.Errorf("%v has an empty reason", m["url"])
 		}
 	}
-	if got := failures[1].(map[string]any)["reason"]; got != scannedPDFReason {
+	if got := failureAt(t, out, 1)["reason"]; got != scannedPDFReason {
 		t.Errorf("scanned PDF reason = %v, want %q", got, scannedPDFReason)
 	}
 	if got := summaryInt(t, out, "urlsReplaced"); got != 2 {
@@ -475,7 +487,7 @@ func TestSearchAndScrapeRefill_EmptyRefillNotReplaced(t *testing.T) {
 	checkRefillInvariants(t, out, 3)
 	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/1", "/3"})
 	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/2", "/4.pdf"})
-	if f := out["scrapeFailures"].([]any)[1].(map[string]any); f["reason"] != scannedPDFReason {
+	if f := failureAt(t, out, 1); f["reason"] != scannedPDFReason {
 		t.Errorf("/4.pdf reason = %v, want %q (an empty success, not a pipeline error)", f["reason"], scannedPDFReason)
 	} else if f["kind"] != "content_empty" {
 		t.Errorf("/4.pdf kind = %v, want content_empty", f["kind"])
