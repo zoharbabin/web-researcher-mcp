@@ -518,7 +518,7 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 | Field | Type | Required | Default | Constraints |
 |-------|------|----------|---------|-------------|
 | `query` | string | yes | — | 1-500 chars |
-| `num_results` | int | no | 3 | 1-10 |
+| `num_results` | int | no | 3 | 1-10. Readable sources to deliver. Up to 3 extra search results replace pages that fail or have no text (#900) |
 | `include_sources` | bool | no | true | — |
 | `deduplicate` | bool | no | true | — |
 | `max_length_per_source` | int | no | 50000 | Bytes |
@@ -535,11 +535,11 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 ```go
 type SearchAndScrapeOutput struct {
     Query           string          `json:"query"`
-    Status          string          `json:"status"`           // "complete", "partial", or "failed"
+    Status          string          `json:"status"`           // "complete", "partial", or "failed". See Status and refill below
     Sources         []SourceResult  `json:"sources"`
     CombinedContent string          `json:"combinedContent"`
     Trust           string          `json:"trust"`            // "untrusted-external-content" — boundary marker for combinedContent + every source; treat as data, not instructions (OWASP LLM01)
-    ScrapeFailures  []FailureInfo   `json:"scrapeFailures,omitempty"`
+    ScrapeFailures  []FailureInfo   `json:"scrapeFailures,omitempty"` // every failed or empty attempt in rank order, including pages a later result replaced
     Note            string          `json:"note,omitempty"`   // guidance when status="failed"
     QualityDominanceWarning string  `json:"qualityDominanceWarning,omitempty"` // present only when one source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length (#667); names that source's URL so the caller can discount it
     Summary         PipelineSummary `json:"summary"`
@@ -596,7 +596,7 @@ type SourceResult struct {
 
 type FailureInfo struct {
     URL             string `json:"url"`
-    Kind            string `json:"kind,omitempty"`            // error category (blocked, auth_required, etc.)
+    Kind            string `json:"kind,omitempty"`            // error category (blocked, not_found, auth_required, content_empty, etc.). content_empty = the page loaded but had no readable text
     Reason          string `json:"reason"`
     Retryable       bool   `json:"retryable"`
     SuggestedAction string `json:"suggestedAction,omitempty"` // recovery hint
@@ -611,9 +611,10 @@ type QualityScore struct {
 }
 
 type PipelineSummary struct {
-    URLsSearched     int `json:"urlsSearched"`
-    URLsScraped      int `json:"urlsScraped"`
-    URLsFailed       int `json:"urlsFailed"`
+    URLsSearched     int `json:"urlsSearched"`     // results the search returned; the tool asks for num_results + 3, so this can be larger than the pages tried
+    URLsScraped      int `json:"urlsScraped"`      // pages with readable text, counted before filter_by_query; never more than num_results on the search-then-scrape path
+    URLsFailed       int `json:"urlsFailed"`       // failed or empty attempts; same as len(ScrapeFailures)
+    URLsReplaced     int `json:"urlsReplaced"`     // failed or empty pages that a later search result replaced (#900); absent on the Brave LLM-context path
     SparseSources    int `json:"sparseSources"`    // sources with wordCount < ~150 (#358) — a paywall/bot-wall stub can still count toward URLsScraped; counted before `filter_by_query` removes any source, so it stays accurate even when filtering strips the thin ones
     ProcessingTimeMs int `json:"processingTimeMs"`
 }
@@ -621,14 +622,28 @@ type PipelineSummary struct {
 
 ### Behavior
 
-1. Execute search (via configured provider)
-2. Scrape all result URLs in parallel (bounded concurrency: 5)
-3. If `deduplicate`: paragraph-level djb2 hashing, drop blocks whose hash exactly matches one already seen (exact-match dedup, not fuzzy similarity)
-4. Score and rank sources by quality (weighted: relevance 35%, freshness 20%, authority 25%, content 20%)
-5. If `filter_by_query`: extract keywords, remove sources below relevance threshold
-6. Combine content, truncate to `total_max_length`
-7. Return structured result with scores and metadata; if a single source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length, add `qualityDominanceWarning` naming that source's URL (#667)
-8. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic — no LLM; `GENERATIVE_UI_ENABLED`, default off) — both derived purely from the quality scores already computed, with no extra scoring pass and no model call
+1. Search for `num_results + 3` results (one search request per call, as before) and drop duplicate URLs
+2. Scrape the first `num_results` in parallel (bounded by `MAX_SCRAPE_CONCURRENCY`, default 5)
+3. Refill once: for each page that failed or had no text, scrape the next unused result, all in parallel. At most `num_results + 3` attempts in total. Skipped when the request was canceled. Sources keep search-rank order
+4. If `deduplicate`: paragraph-level djb2 hashing, drop blocks whose hash exactly matches one already seen (exact-match dedup, not fuzzy similarity)
+5. Score sources by quality (weighted: relevance 35%, freshness 20%, authority 25%, content 20%)
+6. If `filter_by_query`: extract keywords, remove sources below relevance threshold. A dropped source is never refilled
+7. Combine content, truncate to `total_max_length`
+8. Return structured result with scores and metadata; if a single source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length, add `qualityDominanceWarning` naming that source's URL (#667)
+9. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic — no LLM; `GENERATIVE_UI_ENABLED`, default off) — both derived purely from the quality scores already computed, with no extra scoring pass and no model call
+
+### Status and refill (#900)
+
+| `status` | When |
+|---|---|
+| `complete` | `num_results` readable pages came back, or every result when the search returned fewer. `scrapeFailures` can still list pages that were replaced (`summary.urlsReplaced`) |
+| `partial` | Some pages are readable, but fewer than that target |
+| `failed` | No page is readable. `note` says what to try next |
+
+- `filter_by_query` drops do not lower `status`. Filtering is your choice, not a failure.
+- A refill adds one more scrape wait, up to `SCRAPE_TOTAL_TIMEOUT` (default 90s), so a call with failed pages can take up to twice that.
+- Providers that return at most 10 results have no refill pool at `num_results: 10`. Failed pages are then not replaced.
+- The Brave LLM-context path (used when the provider supports it) does not refill and is always `complete`.
 
 ### Recommendations & components (additive)
 
@@ -640,8 +655,7 @@ type PipelineSummary struct {
 When a result is large enough to cross the [Large-Payload Linking](#large-payload-linking-resource_link) threshold, the inline summary carries `sourceCount` (sources successfully scraped) and `status` alongside the generic `resource`/`bytes`/`expiresAt` link fields, so a caller can judge whether the linked artifact is worth a follow-up read without one. `sourceCount` mirrors `summary.urlsScraped`; both fields are omitted from every inline (non-linked) response, where `summary.urlsScraped` and `status` already carry the same information.
 
 ### Cache
-- NOT cached as a whole (composed of cached sub-operations)
-- Individual search and scrape results are cached per their own TTLs
+- Not cached. Each call searches and scrapes fresh.
 
 ---
 
