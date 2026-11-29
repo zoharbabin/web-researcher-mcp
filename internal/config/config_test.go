@@ -1684,3 +1684,87 @@ func TestLoadSearXNGAuthUnsetZeroConfig(t *testing.T) {
 		t.Errorf("expected zero-config (empty/nil), got auth=%q headers=%v", cfg.Search.SearXNGBasicAuth, cfg.Search.SearXNGHeaders)
 	}
 }
+
+// setDegoogEnv pins every degoog variable so a developer's shell cannot leak in.
+func setDegoogEnv(t *testing.T, provider, rawURL, key string) {
+	t.Helper()
+	t.Setenv("SEARCH_PROVIDER", provider)
+	t.Setenv("SEARCH_ROUTING", "")
+	t.Setenv("DEGOOG_URL", rawURL)
+	t.Setenv("DEGOOG_API_KEY", key)
+}
+
+func TestLoadDegoogProviderMissingURL(t *testing.T) {
+	setDegoogEnv(t, "degoog", "", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "DEGOOG_URL is required when SEARCH_PROVIDER=degoog") {
+		t.Fatalf("want missing DEGOOG_URL error, got: %v", err)
+	}
+}
+
+func TestLoadDegoogURLValidation(t *testing.T) {
+	rejected := []string{
+		"ftp://h", "localhost:4444", "/relative", "http://", "http://:4444", "http://[]:4444", "http://user:pass@h",
+		"http://h/?x=1", "http://h/?", "http://h/#f", "http://h/#", "javascript:alert(1)",
+	}
+	for _, raw := range rejected {
+		t.Run("reject "+raw, func(t *testing.T) {
+			setDegoogEnv(t, "degoog", raw, "")
+			_, err := Load()
+			if err == nil || !strings.Contains(err.Error(), "DEGOOG_URL must be") {
+				t.Fatalf("want DEGOOG_URL validation error for %q, got: %v", raw, err)
+			}
+			if strings.Contains(err.Error(), "user:pass") || strings.Contains(err.Error(), "x=1") {
+				t.Errorf("error echoes the URL: %v", err)
+			}
+		})
+	}
+	for _, raw := range []string{"http://localhost:4444", "https://search.example/degoog/"} {
+		t.Run("accept "+raw, func(t *testing.T) {
+			setDegoogEnv(t, "degoog", raw, "")
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", raw, err)
+			}
+			if cfg.Search.DegoogURL != raw {
+				t.Errorf("DegoogURL = %q, want %q", cfg.Search.DegoogURL, raw)
+			}
+		})
+	}
+}
+
+// DEGOOG_URL can be a SEARCH_ROUTING member, so it is validated even when
+// degoog is not the selected provider.
+func TestLoadDegoogURLValidatedWhenNotSelected(t *testing.T) {
+	setDegoogEnv(t, "duckduckgo", "ftp://h", "")
+
+	_, err := Load()
+	if err == nil || !strings.Contains(err.Error(), "DEGOOG_URL must be") {
+		t.Fatalf("want DEGOOG_URL validation error, got: %v", err)
+	}
+}
+
+func TestLoadDegoogAPIKey(t *testing.T) {
+	cases := []struct{ name, url, raw, want string }{
+		{"unset", "http://localhost:4444", "", ""},
+		{"trimmed", "http://localhost:4444", " k \n", "k"},
+		{"key without URL is a no-op", "", "k", "k"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			provider := "degoog"
+			if c.url == "" {
+				provider = "duckduckgo"
+			}
+			setDegoogEnv(t, provider, c.url, c.raw)
+			cfg, err := Load()
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if cfg.Search.DegoogAPIKey != c.want {
+				t.Errorf("DegoogAPIKey = %q, want %q", cfg.Search.DegoogAPIKey, c.want)
+			}
+		})
+	}
+}

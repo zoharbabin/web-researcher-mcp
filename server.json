@@ -30,7 +30,7 @@
         },
         {
           "name": "SEARCH_PROVIDER",
-          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, or xquik",
+          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, or degoog",
           "isRequired": false
         },
         {
@@ -60,6 +60,17 @@
           "name": "SEARXNG_URL",
           "description": "SearXNG instance URL",
           "isRequired": false
+        },
+        {
+          "name": "DEGOOG_URL",
+          "description": "degoog instance base URL (self-hosted metasearch, no API keys)",
+          "isRequired": false
+        },
+        {
+          "name": "DEGOOG_API_KEY",
+          "description": "degoog search API key, only when the instance protects search routes",
+          "isRequired": false,
+          "isSecret": true
         },
         {
           "name": "TAVILY_API_KEY",

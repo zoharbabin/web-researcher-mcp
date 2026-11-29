@@ -177,6 +177,8 @@ func TestNewsHourGranularityWarning(t *testing.T) {
 		{"hour + brave does not warn", "hour", "brave", false},
 		{"hour + youcom warns", "hour", "youcom", true},
 		{"day + youcom does not warn", "day", "youcom", false},
+		{"hour + degoog warns", "hour", "degoog", true},
+		{"day + degoog does not warn", "day", "degoog", false},
 		{"empty time_range + google does not warn", "", "google", false},
 	}
 
@@ -190,6 +192,11 @@ func TestNewsHourGranularityWarning(t *testing.T) {
 				t.Errorf("expected no warning, got %q", got)
 			}
 		})
+	}
+	// Brave News also has no hour filter, so the degoog warning must point at
+	// a provider with a real hour cutoff instead.
+	if got := newsHourGranularityWarning("hour", "degoog"); strings.Contains(got, "brave)") || !strings.Contains(got, "searchapi") {
+		t.Errorf("degoog warning must recommend searchapi, not brave: %q", got)
 	}
 }
 

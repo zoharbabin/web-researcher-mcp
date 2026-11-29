@@ -46,10 +46,11 @@ Understanding what backs each provider helps you reason about result overlap and
 | **[Bluesky](https://bsky.app/)** | Niche | AT Protocol AppView (`public.api.bsky.app`) — Bluesky posts only |
 | **[GitHub](https://docs.github.com/en/rest/search/search)** | Niche | GitHub REST Search API — issues and pull requests only |
 | **[Xquik](https://xquik.com/)** | Niche | Xquik REST API — public X/Twitter posts with engagement counts only |
+| **[degoog](https://github.com/degoog-org/degoog)** | Meta-search | Self-hosted. Sends each query to the engines you install (DuckDuckGo, Bing, Startpage, Brave, Wikipedia and others) and merges their results |
 
 > **Google PSE is ending.** Google closed its Custom Search JSON API to new customers and ends it on 2027-01-01 ([Google](https://developers.google.com/custom-search/v1/overview)). Existing keys work until then. Use Brave, Serper, SearXNG or another provider for new setups.
 
-**Practical implication**: Google PSE, Serper, and SearchAPI.io draw from the same index — using more than one adds no coverage, only redundancy. Brave and Exa bring genuinely independent results. Tavily and SearXNG aggregate results from others rather than crawling themselves.
+**Practical implication**: Google PSE, Serper, and SearchAPI.io draw from the same index — using more than one adds no coverage, only redundancy. Brave and Exa bring genuinely independent results. Tavily, SearXNG and degoog aggregate results from others rather than crawling themselves.
 
 ---
 
@@ -73,6 +74,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[Bluesky](https://bsky.app/)** | ✓ | — | — | — | — |
 | **[GitHub](https://docs.github.com/en/rest/search/search)** | ✓ | — | ✓ | — | — |
 | **[Xquik](https://xquik.com/)** | ✓ | — | ✓ | — | — |
+| **[degoog](https://github.com/degoog-org/degoog)** | ✓ | ✓ | ✓ | — | — |
 
 **Notes:**
 - `local_search` is Brave-only — it requires `BRAVE_API_KEY`. No other web provider supports the three-call local pipeline (locations → POIs → descriptions).
@@ -100,6 +102,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[Exa](https://exa.ai/)** | 1,000 requests/month | Per call beyond free tier |
 | **[Tavily](https://app.tavily.com/)** | Monthly dev credits | Paid plans |
 | **[Xquik](https://xquik.com/#pricing)** | No free tier documented | Metered credits; current rates appear on the pricing and checkout pages |
+| **[degoog](https://github.com/degoog-org/degoog)** | No API quota; the upstream engines throttle or block heavy use | Free (self-hosted) |
 
 ---
 
@@ -120,6 +123,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | Bluesky community signal | [Bluesky](https://bsky.app/) |
 | GitHub issue and PR search | [GitHub](https://docs.github.com/en/rest/search/search) |
 | X/Twitter post search with engagement counts | [Xquik](https://xquik.com/) |
+| Self-hosted metasearch with no API keys | [degoog](https://github.com/degoog-org/degoog) (you install the engines) |
 | Maximum reliability | `SEARCH_ROUTING=brave,google,serper` (three independent providers) |
 
 ---
@@ -153,6 +157,17 @@ Which tools each web search provider enables. `—` means the provider does not 
 **[Xquik](https://xquik.com/)** — Searches public X/Twitter posts through Xquik's paid REST API. `web_search` requests engagement-ranked `Top` results; `news_search` requests chronological `Latest` results. Each call returns at most 10 posts with likes, reposts, replies, views, author, timestamp, and canonical `x.com` URL. Image search is unsupported. This is a niche social-data provider, not a general-web index. Xquik is an independent third-party service and is not affiliated with X Corp.
 
 The integration uses the operator's own key for direct API calls. It does not pool credentials or resell Xquik access. Xquik's [Terms of Service](https://xquik.com/en/terms) permit REST API and automation use, while requiring a lawful basis and any needed permissions for each search and reuse. The terms prohibit reselling data or access without every required permission. Operators planning downstream redistribution or a hosted multi-user service must confirm their use and permissions comply.
+
+**[degoog](https://github.com/degoog-org/degoog)** is a self-hosted metasearch engine. It sends each query to the engines you install and merges them, and this server reads its JSON API (`/api/search`). It serves web, image and news search with no API keys. Setup is in [API_SETUP.md](API_SETUP.md#degoog-self-hosted). Know these limits:
+
+- **Quality depends on your engines.** Result quality and coverage come from the engines you install and enable. An instance with no engine for a search type returns an error for it (see **Failures fall back**).
+- **Merging can rank weak hits high.** degoog interleaves engines by rank position, so a weak engine's off-topic hit can rank near the top. In a live test, Wikipedia put "Wardley map" at #2 for "golang context package".
+- **Point `DEGOOG_URL` only at an instance you run.** The instance sees every query.
+- **Failures fall back.** The degoog provider returns an error when (1) no engine ran for the search type, (2) it has no usable result and at least one engine failed, or (3) an image reply has no usable image (DuckDuckGo Images answered "ok" with 0 results for common queries in live tests). With `SEARCH_ROUTING`, the Router then tries the next provider. Without it, the tool returns the error. When every engine is rate limited, the error says to wait about 2 minutes, because degoog caches a failed engine run that long. These errors never open the provider's circuit breaker, because engines fail per search type and one failing image engine must not block web search.
+- **Latency follows the slowest engine.** degoog waits for all engines. In a live test Brave took 10 s, so the whole call took 10 s. This server's 30 s HTTP timeout is the hard cap.
+- **Caching.** degoog caches each engine's answer by query for 12 hours (failed runs for 2 minutes), shared by every caller. Recent news can lag by that much. Change it with `DEGOOG_CACHE_TTL_MS` (milliseconds) on the degoog container.
+- **Filters.** `safe` applies to `image_search` only; per-engine safe search for web and news is set in degoog. `time_range="hour"` on `news_search` is sent as `day`, because DuckDuckGo News and Brave News have no hour filter (the response carries a `warning`). Wikipedia ignores time filters. `offset` and the image size, type and color filters are not sent.
+- **Image links** are the original image URLs, decoded from degoog's signed proxy paths. Instance-relative proxy paths are never returned.
 
 ---
 

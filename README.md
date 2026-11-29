@@ -393,6 +393,7 @@ Set `SEARCH_PROVIDER=<name>` and supply that provider's key. Every provider work
 | SearchAPI.io | `searchapi` | `SEARCHAPI_API_KEY` | [searchapi.io](https://www.searchapi.io/) |
 | You.com | `youcom` | `YOUDOTCOM_API_KEY` | [you.com/docs/api-reference/search/v1-search](https://you.com/docs/api-reference/search/v1-search) |
 | SearXNG | `searxng` | `SEARXNG_URL` | [self-hosted](https://docs.searxng.org/) |
+| degoog | `degoog` | `DEGOOG_URL` (`DEGOOG_API_KEY` optional) | [self-hosted](https://github.com/degoog-org/degoog) |
 | Tavily | `tavily` | `TAVILY_API_KEY` | [app.tavily.com](https://app.tavily.com/) |
 | Exa | `exa` | `EXA_API_KEY` | [dashboard.exa.ai](https://dashboard.exa.ai/) |
 | Hacker News | `hackernews` | none | Built in — zero config (HN Algolia index) |
@@ -461,6 +462,7 @@ You choose which search engine powers your research. All of them work with lense
 | **Brave Search** | Yes | Yes | Yes | Independent index; free tier available |
 | **Serper.dev** | Yes | Yes | Yes | Google-identical results |
 | **SearXNG** | Yes | Yes | Yes | Self-hosted, privacy-first, air-gapped deployments |
+| **degoog** | Yes | Yes | Yes | Self-hosted metasearch, no API keys; quality depends on the engines you install |
 | **SearchAPI.io** | Yes | Yes | Yes | Unified API with multiple engine backends |
 | **You.com** | Yes | — | Yes | Web and news search via the You.com API |
 | **Tavily** | Yes | — | Yes | AI-agent search; clean, LLM-ready content |
@@ -507,6 +509,13 @@ export BRAVE_API_KEY=BSAxxxxxxxxxx
 ```bash
 export SEARCH_PROVIDER=searxng
 export SEARXNG_URL=http://localhost:8080
+```
+
+**Single provider, degoog (self-hosted, no API keys):**
+```bash
+export SEARCH_PROVIDER=degoog
+export DEGOOG_URL=http://localhost:4444
+export ALLOW_PRIVATE_IPS=true   # localhost; also lets fetch tools reach private networks
 ```
 
 **Single provider — Exa:**

@@ -426,13 +426,18 @@ func isRateLimitError(err error) bool {
 	if errors.Is(err, circuit.ErrRateLimit) || errors.Is(err, circuit.ErrCircuitOpen) {
 		return true
 	}
+	// A non-tripping error is typed by its provider, and its text can carry
+	// upstream names (degoog engine ids) that would match the strings below.
+	if errors.Is(err, circuit.ErrNonTripping) {
+		return false
+	}
 	// Legacy string fallback for any provider not yet wrapped.
 	s := err.Error()
 	return strings.Contains(s, "rate limited") || strings.Contains(s, "429") || strings.Contains(s, "quota")
 }
 
 func isAuthError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, circuit.ErrNonTripping) {
 		return false
 	}
 	s := err.Error()

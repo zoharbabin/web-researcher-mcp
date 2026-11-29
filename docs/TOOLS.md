@@ -49,7 +49,7 @@ Perform a web search and return structured result URLs with metadata. When the q
 | `exclude_terms` | string | no | — | Terms to exclude |
 | `country` | string | no | — | ISO 3166-1 alpha-2. Biases ranking toward that country; strength is provider-dependent (#641) — it does not guarantee every result originates there |
 | `lens` | string | no | — | Domain lens (overrides `site`/`sites`). See `lenses/` directory for available lenses. For engineering/API questions use `docs` (official references) or `programming` (docs, tutorials, Q&A) — `tech` is technology news and industry journalism, not engineering documentation |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik. Returns error listing available providers if unknown |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Returns error listing available providers if unknown |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | When you are checking a specific claim, set `claim`. Each result is evaluated against its title, snippet, and extra snippets and gains a `claimSignal`, so you can choose which pages to read (#66, #633). Evidence only — never a verdict |
 
@@ -90,7 +90,7 @@ type EngagementSignals struct {
 
 `sourceReputation` is a descriptive signal (same shape as `scrape_page`/`search_and_scrape`) indicating the host's known reliability tier (`high`, `low`, `mixed`) with a `basis` note. It is omitted for hosts not in the dataset — absence means unknown, not bad. When `claim` is set, every result carries a `claimSignal` holding the most claim-relevant sentence found across the result's title, snippet, and any extra snippets to help triage which links to read — it is the empty string (not absent) when nothing matched, so the field's shape is uniform across results and downstream null-checking stays simple (#235). A search snippet alone is often too short to literally contain a claim's distinguishing terms even when the result is on-topic; the title and Brave's `extraSnippets` frequently carry them instead, so all three are scored together (#633). For full-text claim evidence use `search_and_scrape` with `claim`. `claimSignal` is an English-keyword heuristic (#390): an empty string on non-English source text means the heuristic never matched, not that the source is confirmed unrelated — read the title/snippet yourself for non-English sources.
 
-`publishedAt` (#356) is **optional and provider-dependent**, populated only by providers whose web response carries a date signal (Google via pagemap metadata, Tavily, Exa, SearXNG, HackerNews, Reddit, Bluesky) and omitted (never guessed from snippet/title text) for providers that don't (Brave, Serper, DuckDuckGo, SearchAPI). When present it is normalized to RFC3339 UTC regardless of the provider's raw format.
+`publishedAt` (#356) is **optional and provider-dependent**, populated only by providers whose web response carries a date signal (Google via pagemap metadata, Tavily, Exa, SearXNG, HackerNews, Reddit, Bluesky, degoog) and omitted (never guessed by this server from snippet/title text) for providers that don't (Brave, Serper, DuckDuckGo, SearchAPI). degoog's value is date-only, and degoog may take it from a date at the start of an engine's snippet. When present it is normalized to RFC3339 UTC regardless of the provider's raw format.
 
 `engagement` (#281) is **optional and provider-dependent**, populated only by providers that natively surface engagement metrics: HackerNews (`points`, `commentCount`), Exa (`score`), and Bluesky (`likeCount`, `repostCount`, `replyCount`). Absence means the provider doesn't surface any signal — never treat a missing `engagement` as zero engagement.
 
@@ -524,7 +524,7 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 | `max_length_per_source` | int | no | 50000 | Bytes |
 | `total_max_length` | int | no | 300000 | Bytes |
 | `filter_by_query` | bool | no | false, except true when `claim` is set (#640) | — |
-| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik |
+| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | Optional claim to evaluate against each source; when set, each source gains `keySentences` + `claimSignal` (#66). Evidence only — never a verdict |
 
@@ -675,9 +675,9 @@ When a result is large enough to cross the [Large-Payload Linking](#large-payloa
 | `dominant_color` | string | no | — | black, blue, brown, gray, green, orange, pink, purple, red, teal, white, yellow. **Google/SearchAPI only** — Brave ignores it. |
 | `file_type` | string | no | — | jpg, gif, png, bmp, svg, webp. **Google/SearchAPI only** — Brave ignores it. |
 | `safe` | string | no | `medium` | off, medium, high. On **Brave images** only `off` and `strict` apply (any non-`off` maps to `strict`). |
-| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave and Google. |
-| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave (`search_lang`) and Google (`lr`). |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik |
+| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave, Google and degoog (`region`). |
+| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave (`search_lang`), Google (`lr`) and degoog (`lang`). |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 
 ### Output Schema
 
@@ -727,10 +727,10 @@ type ImageResult struct {
 | `time_range` | string | no | `week` | hour, day, week, month, year |
 | `sort_by` | string | no | `relevance` | relevance, date. **Google only** — Brave news has no sort param and ignores it. Date sort discards Google's relevance ranking (#642); see Provider notes. |
 | `news_source` | string | no | — | Domain filter (e.g. `reuters.com`). **Google only** — Brave news has no source filter and ignores it. |
-| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave news. |
-| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave news (`search_lang`). |
+| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave news and degoog (`region`). |
+| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave news (`search_lang`) and degoog (`lang`). |
 | `safe` | string | no | — | SafeSearch level: off, moderate, strict. Honored by Brave news. |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 
 ### Output Schema
@@ -741,7 +741,7 @@ type NewsSearchOutput struct {
     Query       string        `json:"query"`
     ResultCount int           `json:"resultCount"`
     Hints       *ZeroResultHints `json:"hints,omitempty"` // present ONLY on zero-result responses (see below)
-    Warning     string        `json:"warning,omitempty"` // present when sort_by="date" was honored by Google with no recognized news domain in results (#642), and/or time_range="hour" was requested against Google or You.com (#665, no hour granularity — falls back to 24h); see Provider notes
+    Warning     string        `json:"warning,omitempty"` // present when sort_by="date" was honored by Google with no recognized news domain in results (#642), and/or time_range="hour" was requested against Google, You.com or degoog (#665, no hour granularity, falls back to 24h); see Provider notes
     Trust       string        `json:"trust"`   // "untrusted-external-content"
 }
 
@@ -769,11 +769,11 @@ On a zero-result response, `hints` carries the same `ZeroResultHints` object as 
 6. Classify each article's source type via a URL-host heuristic (`internal/content.ClassifySource`, #524) — no scraped body available at this stage, so classification is host-based only (e.g. `facebook.com`/`instagram.com`/`x.com` → `social_media`, known outlet domains → `news_publication`); `sourceType` is omitted when indeterminate.
 
 ### Provider notes
-- `sort_by` and `news_source` are **Google-only** controls — Brave's news API has no sort or single-source parameter, so the Brave adapter never sends them (the schema descriptions mark them provider-conditional rather than dropping the fields, since Google genuinely honors them). `country`, `language`, and `safe` are honored by Brave news.
-- `publishedAt` is **optional and provider-dependent**: populated when the provider exposes a publish timestamp (Google CSE via page metadata; Brave/Exa/Serper/SearchAPI/SearXNG/Tavily natively), omitted (not fabricated) when the provider supplies none — so treat it as best-effort. When present it is always normalized to **ISO-8601 (RFC3339 UTC)** regardless of the provider's raw format (RFC1123, relative ages like "3 days ago"/"2h", or bare dates), so values sort and compare consistently across providers; an unparseable timestamp is dropped rather than passed through.
+- `sort_by` and `news_source` are **Google-only** controls — Brave's news API has no sort or single-source parameter, so the Brave adapter never sends them (the schema descriptions mark them provider-conditional rather than dropping the fields, since Google genuinely honors them). `country`, `language`, and `safe` are honored by Brave news. degoog honors `country` and `language` but not `safe`.
+- `publishedAt` is **optional and provider-dependent**: populated when the provider exposes a publish timestamp (Google CSE via page metadata; Brave/Exa/Serper/SearchAPI/SearXNG/Tavily natively; degoog date-only, sometimes taken by degoog from a date at the start of the snippet), omitted (not fabricated) when the provider supplies none — so treat it as best-effort. When present it is always normalized to **ISO-8601 (RFC3339 UTC)** regardless of the provider's raw format (RFC1123, relative ages like "3 days ago"/"2h", or bare dates), so values sort and compare consistently across providers; an unparseable timestamp is dropped rather than passed through.
 - `sort_by=date` maps to Google's date-sort control. News providers may also surface high-ranking forum/aggregator pages — `news_source` narrows to a trusted outlet when that matters (Google).
 - **`sort_by=date` discards Google's relevance ranking (#642)**: per Google's Custom Search JSON API docs, `sort=date` is a literal chronological reorder with no relevance weighting. On a broad, non-named-entity query (e.g. "global markets") this can rank recently-modified but topically unrelated corporate/government pages ahead of real news coverage; specific/named-entity queries are less affected since there's little room for an unrelated page to match at all. This is documented Google API behavior, not a bug — when none of the returned articles match a recognized news domain under `sort_by=date`, the response carries a top-level `warning` field explaining the tradeoff rather than silently reordering or dropping results (dropping risks hiding legitimate outlets absent from the small known-news-domain list). Prefer the default relevance sort for broad topics; reserve `sort_by=date` for narrow/breaking-news queries where strict recency matters more than topical precision.
-- **`time_range="hour"` has no true hour granularity on Google or You.com (#665)**: neither Google's Custom Search API `dateRestrict` parameter nor You.com's `freshness` parameter has an hour-level value — both fall back to a 24-hour window, byte-for-byte identical to `time_range="day"`, every time — not an approximation, a hard limitation of both APIs. The response carries a top-level `warning` field stating this for these two providers. Some other providers (e.g. Brave) also collapse `hour` to the same day-level window internally but don't yet emit this warning; SearchAPI and HackerNews are the only providers with a genuine hour-level cutoff.
+- **`time_range="hour"` has no true hour granularity on Google, You.com or degoog (#665)**: neither Google's Custom Search API `dateRestrict` parameter nor You.com's `freshness` parameter has an hour-level value — both fall back to a 24-hour window, byte-for-byte identical to `time_range="day"`, every time — not an approximation, a hard limitation of both APIs. The response carries a top-level `warning` field stating this for Google and You.com. degoog also sends `day` for `hour` and returns the same `warning`, because DuckDuckGo News and Brave News have no hour filter and would otherwise drop the time filter entirely. Some other providers (e.g. Brave) also collapse `hour` to the same day-level window internally but don't yet emit this warning; SearchAPI and HackerNews are the only providers with a genuine hour-level cutoff.
 
 ### Cache
 - TTL: 15 minutes (news is time-sensitive)
@@ -795,7 +795,7 @@ On a zero-result response, `hints` carries the same `ZeroResultHints` object as 
 | `sort_by` | string | no | `relevance` | relevance, date |
 | `open_access` | bool | no | false | Only return open-access papers |
 | `full_text` | bool | no | false | Fetch PMC full text for open-access biomedical articles with a PubMed Central ID. Only effective when the `pubmed` provider is active. Substantially increases response time |
-| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, hackernews, reddit, bluesky, github, xquik (web fallback) |
+| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, hackernews, reddit, bluesky, github, xquik, degoog (web fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -864,7 +864,7 @@ arxiv.org, pubmed.ncbi.nlm.nih.gov, scholar.google.com, ieeexplore.ieee.org, dl.
 | `cpc_code` | string | no | — | CPC classification (e.g., G06F) — enforced as a structured filter by every dedicated provider, not appended as free text (#530) |
 | `year_from` | int | no | — | Only patents filed in or after this year |
 | `year_to` | int | no | — | Only patents filed in or before this year |
-| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik (web search fallback) |
+| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog (web search fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -2034,7 +2034,7 @@ Save a search query to monitor for new results over time. Runs the query once no
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | The search query to monitor (1-500 chars) |
-| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
+| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
 | `ttl_days` | int | no | Retention in days (1-90, default 30). After expiry the monitor is silently dropped |
 
 ### Output Schema
@@ -2074,7 +2074,7 @@ Check a query saved with `monitor_query_save` for new results since the last che
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | Must match the query passed to `monitor_query_save` |
-| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik. Must match the provider used in `monitor_query_save` (or both empty for the default) |
+| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match the provider used in `monitor_query_save` (or both empty for the default) |
 
 ### Output Schema
 
@@ -2369,6 +2369,7 @@ These are upstream behaviors we cannot control — they reflect how the underlyi
 | HackerNews | `web_search` / `news_search` only (no Images); `dateRange` filter via Algolia `numericFilters`; `num_results` 1–100 (values outside that range reset to 10); no API key required (`SEARCH_PROVIDER=hackernews` or `provider: hackernews` per-call) | Algolia HN search index only; not a general-web index |
 | Reddit | `web_search` / `news_search` only (no Images); `time_range` maps to Reddit's `t=` parameter (hour/day/week/month/year, default month); `num_results` capped at 25 (RSS feed hard limit); no API key required (`SEARCH_PROVIDER=reddit` or `provider: reddit` per-call) | Reddit Atom RSS search feed only; community discussion content, not a general-web index |
 | Bluesky | `web_search` only (no Images, no News); `num_results` 1–100 (values outside that range reset to 10); no API key required (`SEARCH_PROVIDER=bluesky` or `provider: "bluesky"` per-call); AT Protocol URIs converted to `bsky.app` HTTPS URLs | AT Protocol public AppView only — not a general-web index; use only for Bluesky community signal |
+| degoog | Results depend on the engines the operator installed. No engine for the type, or no usable result with at least one failed engine, returns an error (Router falls back; the breaker does not open). An image reply with every engine ok but no usable image also returns an error. `safe` applies to images only; `offset` and image size/type/color filters are ignored; news `time_range=hour` is sent as `day` with a `warning`; image links are the original URLs decoded from degoog's proxy paths; requires `DEGOOG_URL` | Self-hosted metasearch, not an index; degoog caches engine answers for up to 12 hours |
 | Xquik | `web_search` uses engagement-ranked `Top`; `news_search` uses chronological `Latest`; no Images; `num_results` capped at 10; requires `XQUIK_API_KEY` | Paid X/Twitter post search, not a general-web index; calls consume metered credits |
 
 These are not errors in web-researcher-mcp. The tool faithfully passes parameters to the upstream API and returns whatever the API provides.
