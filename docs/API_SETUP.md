@@ -404,7 +404,7 @@ export SEARCHAPI_API_KEY=your-searchapi-key
 
 ## You.com Search API
 
-**Paid with free credits**: You.com requires an API key. The Search API returns web and news results in one response, with query-aware snippets and optional freshness filtering.
+**Paid with free credits**: You.com requires an API key. The Search API returns web results with query-aware snippets and optional freshness filtering.
 
 ### Step 1: Get an API Key
 
@@ -426,7 +426,7 @@ export YOUDOTCOM_API_KEY=your-you.com-api-key
 
 ### Good to know
 
-- **Web and news only.** This integration uses You.com for `web_search` and `news_search`. It does not expose image search.
+- **Web only.** This integration uses You.com for `web_search`. The v1 API has no news section (news articles come back mixed into the web results), so `news_search` and `image_search` use another provider (#914).
 - **Query-aware snippets.** The provider returns snippets that are already shaped for LLM grounding, which keeps the tool output compact.
 - **Keep a fallback.** If you need image results, keep an image-capable provider in `SEARCH_ROUTING`.
 

@@ -246,3 +246,23 @@ func TestRouterDefaultOrderIsDeterministic(t *testing.T) {
 		}
 	}
 }
+
+// TestRouterSkipsYouComForNews (#914): You.com's v1 API has no news section, so
+// it does not declare news. A news request routed through it uses the next
+// provider, instead of getting an empty answer from You.com with no fallback.
+func TestRouterSkipsYouComForNews(t *testing.T) {
+	t.Parallel()
+	r := NewRouter(map[string]Provider{
+		"youcom": NewYouComProvider("k", Deps{HTTPClient: &http.Client{Transport: &countingTransport{}}, Breaker: circuit.New(circuit.Config{})}),
+		"real":   &successProvider{name: "real"},
+	}, RouterConfig{Routing: RoutingConfig{News: []string{"youcom", "real"}, Default: []string{"youcom", "real"}}})
+
+	ctx, trace := NewRoutingTrace(context.Background())
+	news, err := r.News(ctx, NewsSearchParams{Query: "q"})
+	if err != nil || len(news) != 1 {
+		t.Fatalf("want the next provider's news, got %v, %v", news, err)
+	}
+	if d := trace.Decision(); d.ProviderUsed != "real" || d.Fallback || len(d.Attempted) != 1 {
+		t.Errorf("You.com must be skipped for news without being attempted: %+v", d)
+	}
+}
