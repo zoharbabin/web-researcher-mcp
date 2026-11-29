@@ -305,12 +305,11 @@ func TestDeleteAll(t *testing.T) {
 }
 
 func TestTTLExpiry(t *testing.T) {
-	// Use a generous TTL so the "accessible immediately" assertion cannot lose a
-	// race against expiry on a loaded CI runner (a GC pause or scheduler delay
-	// between Create and the first GetIndex must stay under the TTL). The sleep is
-	// scaled well past the TTL so expiry stays deterministic. A previous 50ms TTL
-	// made the first assertion flaky in CI.
-	const ttl = 250 * time.Millisecond
+	// The test never waits for a clock. The TTL is long, so "accessible
+	// immediately" cannot lose a race against expiry however loaded the machine
+	// is, and expiry is forced by moving LastUsed back past the TTL. A 50ms and
+	// then a 250ms TTL both made the first assertion flaky under load.
+	const ttl = time.Hour
 	m := newTestManager(ttl, 10)
 	defer m.Close()
 
@@ -321,7 +320,9 @@ func TestTTLExpiry(t *testing.T) {
 		t.Fatal("session should be accessible immediately after creation")
 	}
 
-	time.Sleep(ttl * 3)
+	m.mu.Lock()
+	m.index[sessionKey("tenant-1", "u1", idx.ID)].LastUsed = time.Now().Add(-2 * ttl)
+	m.mu.Unlock()
 
 	_, ok = m.GetIndex("tenant-1", "u1", idx.ID)
 	if ok {
