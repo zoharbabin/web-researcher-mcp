@@ -189,7 +189,7 @@ func parseCrossRefResponse(data []byte) ([]AcademicResult, error) {
 		}
 
 		if item.Abstract != "" {
-			result.Abstract = truncateText(cleanCrossRefAbstract(item.Abstract), 500)
+			result.Abstract = truncateText(cleanCrossRefAbstract(item.Abstract), maxAbstractRunes)
 		}
 
 		results = append(results, result)

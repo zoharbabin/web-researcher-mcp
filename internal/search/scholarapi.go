@@ -265,7 +265,7 @@ func (paper scholarAPIPaper) toAcademicResult() AcademicResult {
 		Authors:  paper.Authors,
 		Journal:  paper.Journal,
 		Year:     scholarAPIYear(paper.PublishedDate),
-		Abstract: truncateText(paper.Abstract, 500),
+		Abstract: truncateText(paper.Abstract, maxAbstractRunes),
 		Source:   "scholarapi",
 		HasText:  paper.HasText,
 		HasPDF:   paper.HasPDF,

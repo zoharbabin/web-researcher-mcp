@@ -62,7 +62,7 @@ func registerAcademicSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = academicProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "academic_search",
-		Description:  "Search peer-reviewed papers and scholarly literature using plain natural language — no special syntax needed. Each result includes the paper's title, authors, journal, year, abstract, citation count, and a PDF link when one is available (pair with scrape_page to read the full text). Reach for this for literature reviews, prior-art research, and finding citations; use web_search for non-academic content or news_search for current events. Results can be narrowed by year, source, or access type. Returns structured JSON, with recovery hints when nothing matches. Results stay fresh for 1 hour.",
+		Description:  "Search peer-reviewed papers and scholarly literature using plain natural language — no special syntax needed. Each result includes the paper's title, authors, journal, year, abstract, citation count, and a PDF link when one is available. Abstracts are cut at 1,500 characters (a cut one ends in \"...\"), and results from Exa, or from CORE when it has no abstract, carry a page excerpt instead of an abstract. To read a whole paper, call paper_fulltext with the result's doi, or its url. Reach for this for literature reviews, prior-art research, and finding citations; use web_search for non-academic content or news_search for current events. Results can be narrowed by year, source, or access type. Returns structured JSON, with recovery hints when nothing matches. Results stay fresh for 1 hour.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: academicSearchOutputSchema,

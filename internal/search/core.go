@@ -149,9 +149,9 @@ func coreWorksToResults(works []coreWork) []AcademicResult {
 
 		abstract := strings.TrimSpace(w.Abstract)
 		if abstract == "" && w.FullText != "" {
-			abstract = truncateText(strings.TrimSpace(w.FullText), 500)
+			abstract = truncateText(cleanExcerpt(strings.TrimSpace(w.FullText)), maxAbstractRunes)
 		} else if abstract != "" {
-			abstract = truncateText(abstract, 500)
+			abstract = truncateText(abstract, maxAbstractRunes)
 		}
 
 		authors := make([]string, 0, len(w.Authors))
