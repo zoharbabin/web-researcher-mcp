@@ -276,6 +276,8 @@ Raw HTML/Content
 - Response metadata (tool name, schema) is never derived from scraped content.
 - Size limits prevent context flooding attacks.
 
+**Browser downloads are blocked:** every Chromium the server starts (the scraper's browser pool and each saved-login profile browser) denies file downloads at launch, through CDP `Browser.setDownloadBehavior`. A scraped URL that serves a document or attachment never writes a file to the host. Tests: `TestScrapeBrowserNeverSavesDownloads`, `TestProfileBrowserNeverSavesDownloads`.
+
 ---
 
 ### Layer 5: Rate Limiting
