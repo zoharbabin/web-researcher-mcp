@@ -803,3 +803,79 @@ func TestScrapePageArxivLookupFailureIsNotCached(t *testing.T) {
 		t.Errorf("second call served the stale citation: %q", apaOf(second))
 	}
 }
+
+// TestArxivIDFromIdentifier: only arXiv-shaped values are taken as arXiv IDs.
+func TestArxivIDFromIdentifier(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"arXiv:1706.03762":      "1706.03762",
+		"arxiv:1706.03762v5":    "1706.03762",
+		" ARXIV: 1706.03762 ":   "1706.03762",
+		"1706.03762":            "1706.03762",
+		"2301.01234v2":          "2301.01234",
+		"hep-th/9901001":        "hep-th/9901001",
+		"arXiv:math.GT/0309136": "math.GT/0309136",
+		"10.1038/nature14539":   "",
+		"abc123":                "",
+		"1706.037":              "",
+		"arXiv:":                "",
+		"":                      "",
+	} {
+		if got := arxivIDFromIdentifier(in); got != want {
+			t.Errorf("arxivIDFromIdentifier(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestResolvePaperURLArxivIDSurvivesSemanticScholar: an arXiv ID resolves to its
+// PDF URL when Semantic Scholar is rate limited, has no record, or is not
+// configured. Seen live: a rate-limited Semantic Scholar failed
+// paper_fulltext("arXiv:1706.03762") with no fallback.
+func TestResolvePaperURLArxivIDSurvivesSemanticScholar(t *testing.T) {
+	t.Parallel()
+	rateLimited := errors.New("rate limited: 429")
+	for _, tc := range []struct {
+		name    string
+		fetcher search.AcademicProvider
+		wantErr bool
+	}{
+		{"rate limited", &failingPaperFetcher{err: rateLimited}, true},
+		{"no record", &notFoundPaperFetcher{}, false},
+		{"not configured", nil, false},
+	} {
+		for _, id := range []string{"arXiv:1706.03762", "1706.03762", "arxiv:1706.03762v5"} {
+			t.Run(tc.name+" "+id, func(t *testing.T) {
+				t.Parallel()
+				deps := setupTestDeps()
+				deps.AcademicProviders = map[string]search.AcademicProvider{}
+				if tc.fetcher != nil {
+					deps.AcademicProviders["semanticscholar"] = tc.fetcher
+				}
+				u, _, errResult, fetchErr := resolvePaperURL(context.Background(), deps, id)
+				if errResult != nil {
+					t.Fatalf("errResult = %v, want a URL", errResult)
+				}
+				if u != "https://arxiv.org/pdf/1706.03762" {
+					t.Errorf("url = %q, want the arXiv PDF URL", u)
+				}
+				if (fetchErr != nil) != tc.wantErr {
+					t.Errorf("fetchErr = %v, want error=%v (kept as an audit signal)", fetchErr, tc.wantErr)
+				}
+			})
+		}
+	}
+}
+
+// TestResolvePaperURLNonArxivStillFails: the fallback is only for arXiv IDs.
+// An unknown paper ID with a failing fetcher is still an upstream error.
+func TestResolvePaperURLNonArxivStillFails(t *testing.T) {
+	t.Parallel()
+	deps := setupTestDeps()
+	deps.AcademicProviders = map[string]search.AcademicProvider{
+		"semanticscholar": &failingPaperFetcher{err: errors.New("rate limited: 429")},
+	}
+	u, _, errResult, fetchErr := resolvePaperURL(context.Background(), deps, "abc123")
+	if u != "" || errResult != nil || fetchErr == nil {
+		t.Errorf("url=%q errResult=%v fetchErr=%v, want an empty URL and the upstream error", u, errResult, fetchErr)
+	}
+}

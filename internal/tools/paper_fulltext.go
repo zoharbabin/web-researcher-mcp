@@ -24,7 +24,7 @@ import (
 // provider falls back to the doi.org redirect for DOI inputs.
 
 type paperFulltextInput struct {
-	Identifier string `json:"identifier" jsonschema:"DOI (e.g. 10.1038/nature12373), Semantic Scholar paper ID, or a direct URL to the paper or its PDF. Auto-detected.,required"`
+	Identifier string `json:"identifier" jsonschema:"DOI (e.g. 10.1038/nature12373), arXiv ID (e.g. arXiv:1706.03762), Semantic Scholar paper ID, or a direct URL to the paper or its PDF. Auto-detected.,required"`
 	MaxLength  int    `json:"max_length,omitempty" jsonschema:"Maximum characters to return (default 50000, range 1000-200000)."`
 }
 
@@ -298,6 +298,14 @@ func resolvePaperURL(ctx context.Context, deps Dependencies, identifier string) 
 		}
 	}
 
+	// An arXiv ID has a fixed PDF URL and a fixed DOI, so a Semantic Scholar
+	// rate limit, outage or miss must not block it. fetchErr still comes back
+	// with the URL, as an audit signal, like the DOI path above.
+	if id := arxivIDFromIdentifier(identifier); id != "" {
+		u, m, _, _ := resolvePaperURL(ctx, deps, "https://arxiv.org/pdf/"+id)
+		return u, m, nil, fetchErr
+	}
+
 	if fetchErr != nil {
 		return "", nil, nil, fetchErr
 	}
@@ -328,6 +336,21 @@ var arxivIDPattern = regexp.MustCompile(`^(?:\d{4}\.\d{4,5}|[a-z\-]+(?:\.[A-Za-z
 
 // arxivVersionSuffix matches the trailing version of an arXiv ID (v7).
 var arxivVersionSuffix = regexp.MustCompile(`v\d+$`)
+
+// arxivIDFromIdentifier returns the bare arXiv ID for "arXiv:1706.03762",
+// "arxiv:1706.03762v5" or "1706.03762" (or an old-style "hep-th/9901001"), and
+// "" for anything else.
+func arxivIDFromIdentifier(identifier string) string {
+	id := strings.TrimSpace(identifier)
+	if len(id) > 6 && strings.EqualFold(id[:6], "arxiv:") {
+		id = strings.TrimSpace(id[6:])
+	}
+	id = arxivVersionSuffix.ReplaceAllString(id, "")
+	if !arxivIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
 
 // arxivDOIFromURL returns the arXiv DOI (10.48550/arXiv.<id>) for an
 // arxiv.org abs or pdf URL, or "" for any other URL. The version suffix and a
