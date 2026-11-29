@@ -204,11 +204,16 @@ var refillEvalQueries = []string{
 func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	lookupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := net.DefaultResolver.LookupHost(lookupCtx, "duckduckgo.com"); err != nil {
+	if _, err := net.DefaultResolver.LookupHost(lookupCtx, "www.wikipedia.org"); err != nil {
 		t.Skipf("DNS unavailable: %v", err)
 	}
-	provider, _ := newRelevanceEvalProvider(t)
-	if _, ok := provider.(*search.DuckDuckGoProvider); !ok {
+	// Google Custom Search when it is configured, else keyless DuckDuckGo, like
+	// the other live evals. DuckDuckGo throttles most queries from some networks,
+	// and this eval then skips.
+	provider, pause := newRelevanceEvalProvider(t)
+	if _, ok := provider.(*search.DuckDuckGoProvider); ok {
+		// The shared helper's breaker opens after 5 throttled queries and would
+		// fail the rest of the run. Ride out DuckDuckGo throttling instead.
 		provider = search.NewDuckDuckGoProvider(search.Deps{
 			HTTPClient: &http.Client{Timeout: 30 * time.Second},
 			Breaker:    circuit.New(circuit.Config{FailureThreshold: 50, ResetTimeout: 60}),
@@ -232,7 +237,7 @@ func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	skipped := 0
 	for i, q := range refillEvalQueries {
 		if i > 0 {
-			time.Sleep(6 * time.Second) // DuckDuckGo throttles faster polling
+			time.Sleep(pause) // DuckDuckGo throttles faster polling
 		}
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "search_and_scrape", Arguments: map[string]any{
 			"query": q, "num_results": n, "max_length_per_source": 1500, "total_max_length": 3000,

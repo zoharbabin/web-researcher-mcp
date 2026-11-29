@@ -288,7 +288,13 @@ func TestSearchAndScrapeRefill_ReplacesFailedPage(t *testing.T) {
 	if _, ok := out["note"]; ok {
 		t.Errorf("unexpected note on a complete result: %v", out["note"])
 	}
-	assertUntouched(t, hits, "/5", "/6")
+	// The refill wave tries the whole pool (/4-/6) in one go, but only the pages
+	// needed are kept and reported.
+	for _, path := range []string{"/4", "/5", "/6"} {
+		if hits(path) == 0 {
+			t.Errorf("%s was not tried: the refill wave must try every unused result", path)
+		}
+	}
 	if got := p.numResults.Load(); got != 6 {
 		t.Errorf("provider NumResults = %d, want 6 (num_results + %d)", got, refillExtra)
 	}
@@ -456,23 +462,65 @@ func TestSearchAndScrapeRefill_EmptyPagesListedAndRefilled(t *testing.T) {
 	}
 }
 
-// TestSearchAndScrapeRefill_OneWaveOnly (#900): a refill that fails is listed
-// but never refilled again.
-func TestSearchAndScrapeRefill_OneWaveOnly(t *testing.T) {
-	base, hits := refillOrigin(t, map[string]string{"/1": "403", "/2": "403", "/3": "ok", "/4": "ok", "/5": "404", "/6": "ok"})
+// TestSearchAndScrapeRefill_RefillPageFailsToo: a refill page can fail as
+// well (a site that blocks scrapers often ranks twice). The wave tries the whole
+// pool, so the next readable page covers the gap. Seen live: reddit twice in the
+// top 4 for "rust ownership explained" left a 2-source result.
+func TestSearchAndScrapeRefill_RefillPageFailsToo(t *testing.T) {
+	base, hits := refillOrigin(t, map[string]string{"/1": "ok", "/2": "403", "/3": "ok", "/4": "403", "/5": "ok", "/6": "ok"})
 	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4", "/5", "/6")}
 	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
 
 	checkRefillInvariants(t, out, 3)
-	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/3", "/4"})
+	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/1", "/3", "/5"})
+	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/2", "/4"})
+	if got := summaryInt(t, out, "urlsReplaced"); got != 1 {
+		t.Errorf("urlsReplaced = %d, want 1", got)
+	}
+	if out["status"] != "complete" {
+		t.Errorf("status = %v, want complete", out["status"])
+	}
+	// /6 was tried with the rest of the pool, but the gap was already covered, so
+	// it is in neither list.
+	if hits("/6") == 0 {
+		t.Errorf("/6 was not tried: the refill wave runs over the whole pool")
+	}
+}
+
+// TestSearchAndScrapeRefill_TwoFailuresOneRefillFails: two pages fail, and one
+// refill page fails too. The whole pool covers both gaps in one wave.
+func TestSearchAndScrapeRefill_TwoFailuresOneRefillFails(t *testing.T) {
+	base, _ := refillOrigin(t, map[string]string{"/1": "403", "/2": "403", "/3": "ok", "/4": "ok", "/5": "404", "/6": "ok"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4", "/5", "/6")}
+	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+	checkRefillInvariants(t, out, 3)
+	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/3", "/4", "/6"})
 	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/1", "/2", "/5"})
+	if got := summaryInt(t, out, "urlsReplaced"); got != 2 {
+		t.Errorf("urlsReplaced = %d, want 2", got)
+	}
+	if out["status"] != "complete" {
+		t.Errorf("status = %v, want complete", out["status"])
+	}
+}
+
+// TestSearchAndScrapeRefill_PoolExhaustedIsPartial: when the whole pool still
+// cannot cover the gap, the result is partial and lists every failed attempt.
+func TestSearchAndScrapeRefill_PoolExhaustedIsPartial(t *testing.T) {
+	base, _ := refillOrigin(t, map[string]string{"/1": "403", "/2": "403", "/3": "ok", "/4": "403", "/5": "404", "/6": "ok"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4", "/5", "/6")}
+	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+	checkRefillInvariants(t, out, 3)
+	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/3", "/6"})
+	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/1", "/2", "/4", "/5"})
 	if got := summaryInt(t, out, "urlsReplaced"); got != 1 {
 		t.Errorf("urlsReplaced = %d, want 1", got)
 	}
 	if out["status"] != "partial" {
 		t.Errorf("status = %v, want partial", out["status"])
 	}
-	assertUntouched(t, hits, "/6")
 }
 
 // TestSearchAndScrapeRefill_EmptyRefillNotReplaced (#900): a refill that
@@ -480,8 +528,8 @@ func TestSearchAndScrapeRefill_OneWaveOnly(t *testing.T) {
 // pipeline needs to pick the PDF parser) is listed as content_empty, is
 // not counted in urlsReplaced, and is not refilled again.
 func TestSearchAndScrapeRefill_EmptyRefillNotReplaced(t *testing.T) {
-	base, hits := refillOrigin(t, map[string]string{"/1": "ok", "/2": "403", "/3": "ok", "/4.pdf": "scan", "/5": "ok"})
-	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4.pdf", "/5")}
+	base, _ := refillOrigin(t, map[string]string{"/1": "ok", "/2": "403", "/3": "ok", "/4.pdf": "scan"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4.pdf")}
 	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
 
 	checkRefillInvariants(t, out, 3)
@@ -498,7 +546,24 @@ func TestSearchAndScrapeRefill_EmptyRefillNotReplaced(t *testing.T) {
 	if out["status"] != "partial" {
 		t.Errorf("status = %v, want partial", out["status"])
 	}
-	assertUntouched(t, hits, "/5")
+}
+
+// TestSearchAndScrapeRefill_EmptyRefillCoveredByNext: an empty refill page is
+// listed, and the next readable page in the pool covers the gap.
+func TestSearchAndScrapeRefill_EmptyRefillCoveredByNext(t *testing.T) {
+	base, _ := refillOrigin(t, map[string]string{"/1": "ok", "/2": "403", "/3": "ok", "/4.pdf": "scan", "/5": "ok"})
+	p := &mockProviderWithURLs{urls: withBase(base, "/1", "/2", "/3", "/4.pdf", "/5")}
+	out := callToolJSON(t, refillDeps(p), "search_and_scrape", map[string]any{"query": "Eiffel Tower", "num_results": 3})
+
+	checkRefillInvariants(t, out, 3)
+	assertPaths(t, "sources", listURLs(t, out, "sources", base), []string{"/1", "/3", "/5"})
+	assertPaths(t, "scrapeFailures", listURLs(t, out, "scrapeFailures", base), []string{"/2", "/4.pdf"})
+	if got := summaryInt(t, out, "urlsReplaced"); got != 1 {
+		t.Errorf("urlsReplaced = %d, want 1", got)
+	}
+	if out["status"] != "complete" {
+		t.Errorf("status = %v, want complete", out["status"])
+	}
 }
 
 // TestSearchAndScrapeRefill_DuplicateURLNotRetried (#900): a URL the search
@@ -514,7 +579,11 @@ func TestSearchAndScrapeRefill_DuplicateURLNotRetried(t *testing.T) {
 	if got := summaryInt(t, out, "urlsSearched"); got != 5 {
 		t.Errorf("urlsSearched = %d, want 5 (raw search count)", got)
 	}
-	assertUntouched(t, hits, "/4")
+	// /2 appears once in scrapeFailures above, so the duplicate was not retried.
+	// /4 is tried by the refill wave and dropped, because /3 covered the gap.
+	if hits("/4") == 0 {
+		t.Errorf("/4 was not tried by the refill wave")
+	}
 }
 
 // TestSearchAndScrapeRefill_DuplicateURLsStatus (#900): status is judged
@@ -705,5 +774,55 @@ func TestBuildSourcesStructured_EmptyContentIsFailure(t *testing.T) {
 		if f.Reason != wantReasons[i] {
 			t.Errorf("failure %d reason = %q, want %q", i, f.Reason, wantReasons[i])
 		}
+	}
+}
+
+// TestScrapeWithRefill_CoveredGapCancelsSlowTail: once the readable pages at
+// the front of the pool cover the gap, pages still running are cancelled, so a
+// slow page ranked after the cover neither delays the call nor keeps a scrape
+// slot. /2 fails, /4 is the fast cover, /5 and /6 hang until cancelled.
+func TestScrapeWithRefill_CoveredGapCancelsSlowTail(t *testing.T) {
+	const slowFor = 6 * time.Second
+	var started, canceled atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2":
+			w.WriteHeader(http.StatusForbidden)
+		case "/5", "/6":
+			started.Add(1)
+			select {
+			case <-r.Context().Done():
+				canceled.Add(1)
+			case <-time.After(slowFor):
+			}
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(eiffelPageHTML))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var candidates []search.SearchResult
+	for _, u := range withBase(srv.URL, "/1", "/2", "/3", "/4", "/5", "/6") {
+		candidates = append(candidates, search.SearchResult{URL: u})
+	}
+
+	start := time.Now()
+	results, replaced := scrapeWithRefill(context.Background(), refillDeps(nil), candidates, 3, 50000)
+	if elapsed := time.Since(start); elapsed > slowFor/2 {
+		t.Errorf("took %v: the call waited for the slow pages it did not need", elapsed)
+	}
+	if replaced != 1 || len(results) != 4 {
+		t.Fatalf("replaced = %d, kept = %d results, want 1 and 4 (3 first-wave + /4)", replaced, len(results))
+	}
+	if !strings.HasSuffix(results[3].url, "/4") || results[3].unreadable() {
+		t.Errorf("last kept result = %s (unreadable=%v), want readable /4", results[3].url, results[3].unreadable())
+	}
+	// The slow requests must see their context cancelled, not run to the end.
+	deadline := time.Now().Add(3 * time.Second)
+	for canceled.Load() < started.Load() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if canceled.Load() != started.Load() {
+		t.Errorf("slow requests started = %d, cancelled = %d, want all cancelled", started.Load(), canceled.Load())
 	}
 }
