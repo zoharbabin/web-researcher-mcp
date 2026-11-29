@@ -25,13 +25,20 @@ var nameConnectors = map[string]bool{
 }
 
 var (
-	emailPattern = regexp.MustCompile(`[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
+	// emailPattern also matches the grouped form, {alice,bob}@host, that ACL and
+	// IEEE papers print.
+	emailPattern = regexp.MustCompile(`(?:\{[^{}@\n]{1,200}\}|[A-Za-z0-9._%+\-]+)@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}`)
 	headingLine  = regexp.MustCompile(`^\s{0,3}#{1,6}(\s|$)`)
-	abstractTag  = regexp.MustCompile(`(?i)^abstract\b[\s:.\-—–]*`)
+	// abstractTag is the label "Abstract:" or "Abstract." or "Abstract —". The
+	// word at the start of prose ("Abstract interpretation is...") is not one.
+	abstractTag = regexp.MustCompile(`(?i)^abstract(?:\s*[:.—–]\s*|\s+[—–-]\s+)`)
 	// sentenceEnd matches a line that ends a sentence, or holds a break between
-	// two sentences. A period after a capital letter is an initial ("Aidan N.
-	// Gomez"), not a sentence end.
-	sentenceEnd = regexp.MustCompile(`[.!?]\s*$|[a-z0-9)][.!?]\s+[A-Z"“(]`)
+	// two sentences, including the full stops of CJK, Arabic and Devanagari text.
+	sentenceEnd = regexp.MustCompile(`[.!?。！？｡।॥؟…]\s*$|[a-z0-9)][.!?]\s+[A-Z"“(]|[。！？｡।॥؟]`)
+	// nameDots are the periods in names and affiliations that do not end a
+	// sentence: an initial ("Aidan N."), and common abbreviations ("Inc.",
+	// "Univ.", "Dept.").
+	nameDots = regexp.MustCompile(`\b(?:[A-Z]|Inc|Ltd|Corp|Co|Univ|Dept|Inst|Labs?|Jr|Sr|Dr|Prof|Mr|Mrs|Ms)\.`)
 )
 
 // cleanExcerpt turns a page excerpt that starts at the top of a paper into text
@@ -74,7 +81,7 @@ func isFrontMatter(line string) bool {
 	if strings.EqualFold(strings.Trim(t, "*_#:.—–- "), "abstract") {
 		return true
 	}
-	if sentenceEnd.MatchString(t) {
+	if sentenceEnd.MatchString(nameDots.ReplaceAllString(t, "")) {
 		return false
 	}
 	words := strings.Fields(t)
@@ -86,8 +93,15 @@ func isFrontMatter(line string) bool {
 		if nameConnectors[strings.ToLower(w)] {
 			continue // "University of Toronto", "Max Planck Institut fur ..."
 		}
+		r := []rune(w)[0]
+		if !unicode.IsLetter(r) {
+			continue // digits and marks: "2019", "45%", "∗"
+		}
 		counted++
-		if r := []rune(w)[0]; !unicode.IsLower(r) {
+		// Only an upper-case letter counts. A letter with no case (Chinese,
+		// Arabic, Devanagari) is not a name marker, so prose in those scripts is
+		// never taken for a title block.
+		if unicode.IsUpper(r) {
 			capitalized++
 		}
 	}

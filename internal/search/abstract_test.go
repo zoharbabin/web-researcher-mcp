@@ -29,6 +29,26 @@ func TestCleanExcerpt(t *testing.T) {
 		{"a short first sentence is kept", "We propose X. It is fast.", "We propose X. It is fast."},
 		{"wrapped lines of one sentence are kept", "We study how a model\nlearns to attend over long\ninputs without recurrence.", "We study how a model\nlearns to attend over long\ninputs without recurrence."},
 		{"crlf line endings", "## Title\r\n\r\nA B\r\n\r\nWe study sparse attention.", "We study sparse attention."},
+		// Scripts without letter case (#910 audit): a real abstract must survive.
+		{"chinese abstract with a full stop", "本研究提出了一种基于注意力机制的新型网络结构。", "本研究提出了一种基于注意力机制的新型网络结构。"},
+		{"chinese heading then abstract", "## 注意機構\n\n本研究では新しいモデルを提案する。", "本研究では新しいモデルを提案する。"},
+		{"wrapped chinese abstract", "本研究提出了一种新型网络结构\n它完全基于注意力机制", "本研究提出了一种新型网络结构\n它完全基于注意力机制"},
+		{"arabic abstract", "نقترح في هذه الورقة بنية جديدة للشبكات العصبية؟", "نقترح في هذه الورقة بنية جديدة للشبكات العصبية؟"},
+		{"hindi abstract", "यह शोध एक नई तंत्रिका नेटवर्क संरचना प्रस्तुत करता है।", "यह शोध एक नई तंत्रिका नेटवर्क संरचना प्रस्तुत करता है।"},
+		{"cyrillic title block then abstract", "## Внимание\n\nИван Петров\n\nМы предлагаем новую архитектуру сети.", "Мы предлагаем новую архитектуру сети."},
+		// Grouped author emails, as ACL and IEEE papers print them.
+		{"grouped email in a title block", "## Title\n\nAlice Smith, Bob Jones\nGoogle Inc. Mountain View\n{alice,bob}@cs.example.edu\nWe propose X.", "We propose X."},
+		{"grouped email in prose", "Contact {alice, bob}@cs.example.edu for code.", "Contact for code."},
+		// "Abstract" is a label only with punctuation or on its own line.
+		{"abstract interpretation is prose", "Abstract interpretation is a theory of sound approximation of program semantics.", "Abstract interpretation is a theory of sound approximation of program semantics."},
+		{"abstract syntax trees is prose", "Abstract syntax trees are the core data structure of compilers.", "Abstract syntax trees are the core data structure of compilers."},
+		{"abstract-level is prose", "Abstract-level reasoning helps planning.", "Abstract-level reasoning helps planning."},
+		{"abstract with a colon is a label", "Abstract: We study sparse attention.", "We study sparse attention."},
+		// Digits and symbols are not capitalized words.
+		{"opening sentence that starts with digits", "Title\nAlice Smith\nIn 2019, 45% of 1,200 US adults\nreported poor sleep.", "In 2019, 45% of 1,200 US adults\nreported poor sleep."},
+		// Author and affiliation lines that end in an initial or an abbreviation.
+		{"author line ending in an initial", "## Title\n\nAshish Vaswani, Noam Shazeer, Aidan N.\nGoogle Brain\nWe propose X.", "We propose X."},
+		{"affiliation with Inc. and Univ.", "## Title\n\nAlice Smith\nAcme Inc. Mountain View\nUniv. Toronto Dept. Computer Science\n\nWe propose X.", "We propose X."},
 		{"empty", "", ""},
 		{"only whitespace and marks", "  \n ## \n\n", ""},
 	} {
