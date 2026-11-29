@@ -21,14 +21,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
@@ -204,16 +202,13 @@ var refillEvalQueries = []string{
 func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	lookupCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, err := net.DefaultResolver.LookupHost(lookupCtx, "duckduckgo.com"); err != nil {
+	if _, err := net.DefaultResolver.LookupHost(lookupCtx, "www.wikipedia.org"); err != nil {
 		t.Skipf("DNS unavailable: %v", err)
 	}
-	provider, _ := newRelevanceEvalProvider(t)
-	if _, ok := provider.(*search.DuckDuckGoProvider); !ok {
-		provider = search.NewDuckDuckGoProvider(search.Deps{
-			HTTPClient: &http.Client{Timeout: 30 * time.Second},
-			Breaker:    circuit.New(circuit.Config{FailureThreshold: 50, ResetTimeout: 60}),
-		})
-	}
+	// Google Custom Search when it is configured, else keyless DuckDuckGo, like
+	// the other live evals. DuckDuckGo throttles most queries from some networks,
+	// and this eval then skips.
+	provider, pause := newRelevanceEvalProvider(t)
 	deps := liveRefillDeps(provider)
 	ctx := context.Background()
 	session := connectTestClient(ctx, t, createTestServer(deps))
@@ -232,7 +227,7 @@ func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	skipped := 0
 	for i, q := range refillEvalQueries {
 		if i > 0 {
-			time.Sleep(6 * time.Second) // DuckDuckGo throttles faster polling
+			time.Sleep(pause) // DuckDuckGo throttles faster polling
 		}
 		res, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "search_and_scrape", Arguments: map[string]any{
 			"query": q, "num_results": n, "max_length_per_source": 1500, "total_max_length": 3000,
