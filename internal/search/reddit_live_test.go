@@ -11,6 +11,7 @@ package search
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -25,6 +26,9 @@ func TestRedditProviderLive(t *testing.T) {
 
 	res, err := p.Web(context.Background(), WebSearchParams{Query: "golang", NumResults: 5})
 	skipIfNetworkUnreachable(t, err)
+	if err != nil && strings.Contains(err.Error(), "not available from this network") {
+		t.Skipf("Reddit blocks anonymous RSS from this network (#912): %v", err)
+	}
 	if err != nil {
 		t.Fatalf("Web() error: %v", err)
 	}
