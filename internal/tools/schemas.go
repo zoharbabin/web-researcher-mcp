@@ -39,6 +39,10 @@ var engagementSignalsSchema = map[string]any{
 	},
 }
 
+// abstractFieldNote is the description of an academic result's abstract. It
+// tells an agent the text may be cut and how to read the whole paper.
+const abstractFieldNote = "The paper's abstract, cut at 1,500 characters (a cut one ends in \"...\"). Results from Exa carry a page excerpt instead of an abstract. To read the whole paper, call paper_fulltext with the result's doi, or its url."
+
 var webSearchOutputSchema = map[string]any{
 	"type": "object",
 	"properties": map[string]any{
@@ -142,7 +146,7 @@ var academicSearchOutputSchema = map[string]any{
 					"authors":             map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 					"journal":             map[string]any{"type": "string"},
 					"year":                map[string]any{"type": "integer"},
-					"abstract":            map[string]any{"type": "string"},
+					"abstract":            map[string]any{"type": "string", "description": abstractFieldNote},
 					"citationCount":       map[string]any{"type": "integer"},
 					"source":              map[string]any{"type": "string"},
 					"openAccess":          map[string]any{"type": "boolean"},
@@ -871,7 +875,7 @@ var academicPaperItemSchema = map[string]any{
 		"authors":         map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 		"journal":         map[string]any{"type": "string"},
 		"year":            map[string]any{"type": "integer"},
-		"abstract":        map[string]any{"type": "string"},
+		"abstract":        map[string]any{"type": "string", "description": abstractFieldNote},
 		"citationCount":   map[string]any{"type": "integer"},
 		"source":          map[string]any{"type": "string"},
 		"openAccess":      map[string]any{"type": "boolean"},
@@ -1578,7 +1582,7 @@ var paperFulltextOutputSchema = map[string]any{
 		"pdfUrl":             map[string]any{"type": "string", "description": "The open-access PDF URL Semantic Scholar reports, when known."},
 		"openAccess":         map[string]any{"type": "boolean"},
 		"citationCount":      map[string]any{"type": "integer"},
-		"abstract":           map[string]any{"type": "string"},
+		"abstract":           map[string]any{"type": "string", "description": abstractFieldNote},
 		"journal":            map[string]any{"type": "string"},
 		"tldr":               map[string]any{"type": "string", "description": "AI-generated one-sentence summary (Semantic Scholar)."},
 		"citation": map[string]any{
