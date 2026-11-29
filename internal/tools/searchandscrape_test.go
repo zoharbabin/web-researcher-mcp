@@ -776,3 +776,53 @@ func TestBuildSourcesStructured_EmptyContentIsFailure(t *testing.T) {
 		}
 	}
 }
+
+// TestScrapeWithRefill_CoveredGapCancelsSlowTail: once the readable pages at
+// the front of the pool cover the gap, pages still running are cancelled, so a
+// slow page ranked after the cover neither delays the call nor keeps a scrape
+// slot. /2 fails, /4 is the fast cover, /5 and /6 hang until cancelled.
+func TestScrapeWithRefill_CoveredGapCancelsSlowTail(t *testing.T) {
+	const slowFor = 6 * time.Second
+	var started, canceled atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/2":
+			w.WriteHeader(http.StatusForbidden)
+		case "/5", "/6":
+			started.Add(1)
+			select {
+			case <-r.Context().Done():
+				canceled.Add(1)
+			case <-time.After(slowFor):
+			}
+		default:
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(eiffelPageHTML))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	var candidates []search.SearchResult
+	for _, u := range withBase(srv.URL, "/1", "/2", "/3", "/4", "/5", "/6") {
+		candidates = append(candidates, search.SearchResult{URL: u})
+	}
+
+	start := time.Now()
+	results, replaced := scrapeWithRefill(context.Background(), refillDeps(nil), candidates, 3, 50000)
+	if elapsed := time.Since(start); elapsed > slowFor/2 {
+		t.Errorf("took %v: the call waited for the slow pages it did not need", elapsed)
+	}
+	if replaced != 1 || len(results) != 4 {
+		t.Fatalf("replaced = %d, kept = %d results, want 1 and 4 (3 first-wave + /4)", replaced, len(results))
+	}
+	if !strings.HasSuffix(results[3].url, "/4") || results[3].unreadable() {
+		t.Errorf("last kept result = %s (unreadable=%v), want readable /4", results[3].url, results[3].unreadable())
+	}
+	// The slow requests must see their context cancelled, not run to the end.
+	deadline := time.Now().Add(3 * time.Second)
+	for canceled.Load() < started.Load() && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+	}
+	if canceled.Load() != started.Load() {
+		t.Errorf("slow requests started = %d, cancelled = %d, want all cancelled", started.Load(), canceled.Load())
+	}
+}

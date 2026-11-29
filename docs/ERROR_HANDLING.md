@@ -292,7 +292,7 @@ New call sites are free to introduce further `Action` values. Treat an unrecogni
 
 ### Partial Success (search_and_scrape)
 
-The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. Pages that fail or have no text are replaced by the next search result (#900), so `"complete"` can still carry `scrapeFailures[]` for the replaced pages (`summary.urlsReplaced` counts them). `"partial"` means some pages are readable, but fewer than `num_results` (or fewer than every unique result URL, when the search returned fewer unique URLs than `num_results`). Then check `scrapeFailures[]` for per-URL recovery options.
+The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. Pages that fail or have no text are replaced by the next search result (#900), so `"complete"` can still carry `scrapeFailures[]` for the replaced pages (`summary.urlsReplaced` counts them) and for refill pages that failed too, so `summary.urlsFailed` can be larger than `summary.urlsReplaced`. `"partial"` means some pages are readable, but fewer than `num_results` (or fewer than every unique result URL, when the search returned fewer unique URLs than `num_results`). Then check `scrapeFailures[]` for per-URL recovery options.
 
 A scanned PDF (no text layer) shows as `content_empty` in `scrapeFailures[]` and is refilled like any failed page. `scrape_page` returns the same PDF as a success with `sparsityWarning`.
 

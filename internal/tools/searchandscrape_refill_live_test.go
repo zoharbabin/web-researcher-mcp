@@ -21,12 +21,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
@@ -209,6 +211,14 @@ func TestSearchAndScrapeRefill_LiveEval(t *testing.T) {
 	// the other live evals. DuckDuckGo throttles most queries from some networks,
 	// and this eval then skips.
 	provider, pause := newRelevanceEvalProvider(t)
+	if _, ok := provider.(*search.DuckDuckGoProvider); ok {
+		// The shared helper's breaker opens after 5 throttled queries and would
+		// fail the rest of the run. Ride out DuckDuckGo throttling instead.
+		provider = search.NewDuckDuckGoProvider(search.Deps{
+			HTTPClient: &http.Client{Timeout: 30 * time.Second},
+			Breaker:    circuit.New(circuit.Config{FailureThreshold: 50, ResetTimeout: 60}),
+		})
+	}
 	deps := liveRefillDeps(provider)
 	ctx := context.Background()
 	session := connectTestClient(ctx, t, createTestServer(deps))

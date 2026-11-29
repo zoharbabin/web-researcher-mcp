@@ -350,13 +350,13 @@ func scrapeCandidates(results []search.SearchResult, limit int) []search.SearchR
 
 // scrapeWithRefill scrapes the first n candidates in parallel. If some are
 // unreadable, it runs one refill wave, also in parallel, over every unused
-// candidate, and keeps the first readable ones in rank order until the
-// shortfall is covered. The wave tries the whole pool, not one page per
-// failure, because a refill page can fail too (a site that blocks scrapers
+// candidate (see refillWave), and keeps the first readable ones in rank order
+// until the shortfall is covered. The wave tries the whole pool, not one page
+// per failure, because a refill page can fail too (a site that blocks scrapers
 // often ranks twice). Results after the last page kept are dropped, with their
-// failures. replaced counts readable refills kept. Total attempts never exceed
-// len(candidates). The refill is skipped once ctx is done, since nobody is
-// waiting for it.
+// failures, and pages still running at that point are cancelled. replaced
+// counts readable refills kept. Total attempts never exceed len(candidates).
+// The refill is skipped once ctx is done, since nobody is waiting for it.
 func scrapeWithRefill(ctx context.Context, deps Dependencies, candidates []search.SearchResult, n, maxLen int) (results []scrapeResult, replaced int) {
 	first := candidates[:min(n, len(candidates))]
 	results = parallelScrape(ctx, deps, first, maxLen)
@@ -370,18 +370,8 @@ func scrapeWithRefill(ctx context.Context, deps Dependencies, candidates []searc
 	if failed == 0 || len(pool) == 0 || ctx.Err() != nil {
 		return results, 0
 	}
-	need := failed
-	for _, r := range parallelScrape(ctx, deps, pool, maxLen) {
-		if need == 0 {
-			break
-		}
-		results = append(results, r)
-		if !r.unreadable() {
-			replaced++
-			need--
-		}
-	}
-	return results, replaced
+	kept, replaced := refillWave(ctx, deps, pool, failed, maxLen)
+	return append(results, kept...), replaced
 }
 
 type sourceOutput struct {
@@ -447,32 +437,91 @@ func parallelScrape(ctx context.Context, deps Dependencies, searchResults []sear
 
 	for i, sr := range searchResults {
 		wg.Add(1)
-		go func(idx int, url, title, publishedAt string) {
+		go func(idx int, sr search.SearchResult) {
 			defer wg.Done()
-			result, err := deps.Scraper.Scrape(ctx, url, maxLen)
-			if err != nil {
-				results[idx] = scrapeResult{url: url, title: title, publishedAt: publishedAt, err: err}
-				return
-			}
-			processedContent, _ := deps.Content.Process(result.Content, maxLen)
-			// Count the delivered content, not the pre-Process scrape (#822).
-			wordCount := content.WordCount(processedContent)
-			results[idx] = scrapeResult{
-				url:         url,
-				title:       title,
-				publishedAt: publishedAt,
-				content:     processedContent,
-				cType:       result.ContentType,
-				structured:  result.StructuredData,
-				partial:     result.Partial,
-				wordCount:   wordCount,
-				// Set by stampSparsity on every pipeline result.
-				sparsityWarning: result.SparsityWarning,
-			}
-		}(i, sr.URL, sr.Title, sr.PublishedAt)
+			results[idx] = scrapeOne(ctx, deps, sr, maxLen)
+		}(i, sr)
 	}
 	wg.Wait()
 	return results
+}
+
+// scrapeOne scrapes one search result and processes its content.
+func scrapeOne(ctx context.Context, deps Dependencies, sr search.SearchResult, maxLen int) scrapeResult {
+	result, err := deps.Scraper.Scrape(ctx, sr.URL, maxLen)
+	if err != nil {
+		return scrapeResult{url: sr.URL, title: sr.Title, publishedAt: sr.PublishedAt, err: err}
+	}
+	processedContent, _ := deps.Content.Process(result.Content, maxLen)
+	// Count the delivered content, not the pre-Process scrape (#822).
+	wordCount := content.WordCount(processedContent)
+	return scrapeResult{
+		url:         sr.URL,
+		title:       sr.Title,
+		publishedAt: sr.PublishedAt,
+		content:     processedContent,
+		cType:       result.ContentType,
+		structured:  result.StructuredData,
+		partial:     result.Partial,
+		wordCount:   wordCount,
+		// Set by stampSparsity on every pipeline result.
+		sparsityWarning: result.SparsityWarning,
+	}
+}
+
+// refillWave scrapes every page in pool at once and returns the results to
+// keep, in rank order: all of them up to and including the page that covers the
+// last of need gaps. As soon as the readable pages at the front of the pool
+// cover need, the pages still running are cancelled, so a slow page ranked
+// after the cover cannot hold the call up or use a scrape slot. If the pool
+// cannot cover need, every result comes back. replaced counts the readable
+// pages kept.
+func refillWave(ctx context.Context, deps Dependencies, pool []search.SearchResult, need, maxLen int) (kept []scrapeResult, replaced int) {
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	res := make([]scrapeResult, len(pool))
+	done := make([]bool, len(pool))
+	finished := make(chan int, len(pool))
+	for i, sr := range pool {
+		go func(i int, sr search.SearchResult) {
+			res[i] = scrapeOne(wctx, deps, sr, maxLen)
+			finished <- i
+		}(i, sr)
+	}
+
+	// cover returns how many leading results are final and hold need readable
+	// pages, or 0 when the finished prefix does not cover need yet.
+	cover := func() int {
+		readable := 0
+		for j := 0; j < len(pool) && done[j]; j++ {
+			if !res[j].unreadable() {
+				readable++
+			}
+			if readable == need {
+				return j + 1
+			}
+		}
+		return 0
+	}
+	keep := len(pool)
+	for range pool {
+		done[<-finished] = true
+		if n := cover(); n > 0 {
+			keep = n
+			break
+		}
+	}
+	// Reading res[:keep] is safe: each of those results was written before its
+	// index went through the channel. Cancelled pages write only to higher
+	// indices.
+	cancel()
+	for _, r := range res[:keep] {
+		if !r.unreadable() {
+			replaced++
+		}
+	}
+	return res[:keep], replaced
 }
 
 func buildSourcesStructured(results []scrapeResult, query, claim string, filterByQuery bool) ([]sourceOutput, []string, int, int, []FailureInfo) {
