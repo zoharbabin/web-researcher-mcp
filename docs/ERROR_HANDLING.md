@@ -180,7 +180,7 @@ Rate limited (google). Wait 60 seconds and retry, or try a different provider.
 |--------|------------|
 | `retry_after_delay` | Wait N seconds, call same tool again |
 | `try_different_provider` | Re-call with a different `provider` param |
-| `check_api_key` | Tell user to verify API key configuration |
+| `check_api_key` | Tell user to check the provider's configuration: its API key, or its URL for degoog and SearXNG (the message names the setting) |
 | `broaden_query` | Remove filters or use broader terms |
 | `inform_user` | Tell user this content is permanently inaccessible |
 | `report_bug` | Suggest user file a GitHub issue |
@@ -266,7 +266,7 @@ When consuming error responses, LLM agents can use the structured JSON for auton
 3. Check suggestedAction:
    - "retry_after_delay"      → wait retryAfterSeconds, retry same call
    - "try_different_provider" → re-call with provider set to one from alternatives[]
-   - "check_api_key"          → inform user their API key needs configuration
+   - "check_api_key"          → inform user their provider setting (API key, or URL for degoog and SearXNG) needs configuration; the message names it
    - "broaden_query"          → remove filters or use broader terms
    - "inform_user"            → tell user this content is inaccessible
    - "report_bug"             → suggest user file a GitHub issue
