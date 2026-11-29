@@ -802,7 +802,7 @@ class WebResearcherClient:
         identifier: str,
         max_length: int = None,
     ) -> PaperFulltextResponse:
-        """Retrieve the full text of an academic paper from its DOI, Semantic Scholar paper ID, or a direct URL — one call instead of chaining academic_search then scrape_page"""
+        """Retrieve the full text of an academic paper from its DOI, arXiv ID, Semantic Scholar paper ID, or a direct URL — one call instead of chaining academic_search then scrape_page"""
         d = await self._call_tool(
             "paper_fulltext",
             {
