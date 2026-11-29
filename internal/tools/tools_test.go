@@ -1658,11 +1658,27 @@ func TestSearchAndScrapeSparseSourcesWithFilterByQuery(t *testing.T) {
 // mockProviderWithURLs returns a fixed list of URLs as web search results —
 // mockProviderWithURL only supports one, but filter_by_query behavior needs
 // multiple sources with differing relevance to the query.
+//
+// It returns every URL whatever NumResults asks for, like providers that do
+// not cap the count, and records the last NumResults it saw (#900).
 type mockProviderWithURLs struct {
-	urls []string
+	urls       []string
+	numResults atomic.Int32
 }
 
+// eiffelPageHTML and legoPageHTML are an on-topic and an off-topic page for
+// the query "When was the Eiffel Tower completed". filter_by_query keeps the
+// first and drops the second.
+const eiffelPageHTML = `<!DOCTYPE html><html><head><title>Eiffel Tower</title></head><body><article>
+<p>The Eiffel Tower is a wrought-iron lattice tower in Paris, France. Construction of the Eiffel Tower began in 1887 and the Eiffel Tower was completed in 1889, in time for the World's Fair. The Eiffel Tower remains one of the most visited monuments in the world.</p>
+</article></body></html>`
+
+const legoPageHTML = `<!DOCTYPE html><html><head><title>My LEGO Weekend</title></head><body><article>
+<p>My seven year old spent the whole weekend building a LEGO model apartment for her school project. She picked out bright colors for the furniture and was very proud of the tiny kitchen she designed with her own bricks.</p>
+</article></body></html>`
+
 func (m *mockProviderWithURLs) Web(_ context.Context, params search.WebSearchParams) ([]search.SearchResult, error) {
+	m.numResults.Store(int32(params.NumResults))
 	results := make([]search.SearchResult, 0, len(m.urls))
 	for i, u := range m.urls {
 		results = append(results, search.SearchResult{Title: fmt.Sprintf("Result %d", i), URL: u, Snippet: "snippet"})
@@ -1687,17 +1703,13 @@ func (m *mockProviderWithURLs) Name() string { return "mock-with-urls" }
 func TestSearchAndScrapeFilterByQueryDefaultsTrueForClaim(t *testing.T) {
 	onTopic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<!DOCTYPE html><html><head><title>Eiffel Tower</title></head><body><article>
-<p>The Eiffel Tower is a wrought-iron lattice tower in Paris, France. Construction of the Eiffel Tower began in 1887 and the Eiffel Tower was completed in 1889, in time for the World's Fair. The Eiffel Tower remains one of the most visited monuments in the world.</p>
-</article></body></html>`))
+		w.Write([]byte(eiffelPageHTML))
 	}))
 	defer onTopic.Close()
 
 	offTopic := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<!DOCTYPE html><html><head><title>My LEGO Weekend</title></head><body><article>
-<p>My seven year old spent the whole weekend building a LEGO model apartment for her school project. She picked out bright colors for the furniture and was very proud of the tiny kitchen she designed with her own bricks.</p>
-</article></body></html>`))
+		w.Write([]byte(legoPageHTML))
 	}))
 	defer offTopic.Close()
 
@@ -1789,9 +1801,14 @@ func TestSearchAndScrapeZeroResults(t *testing.T) {
 	if output["combinedContent"] != "" {
 		t.Fatalf("zero-results combinedContent should be empty, got %v", output["combinedContent"])
 	}
-	if _, ok := output["summary"].(map[string]any); !ok {
+	summary, ok := output["summary"].(map[string]any)
+	if !ok {
 		t.Fatalf("zero-results must include summary block, got %v", output["summary"])
 	}
+	if summary["urlsReplaced"] != float64(0) {
+		t.Errorf("zero-results urlsReplaced = %v, want 0 (#900)", summary["urlsReplaced"])
+	}
+	assertValidAgainstSchema(t, searchAndScrapeOutputSchema, output)
 	if _, ok := output["sizeMetadata"].(map[string]any); !ok {
 		t.Fatalf("zero-results must include sizeMetadata block, got %v", output["sizeMetadata"])
 	}
