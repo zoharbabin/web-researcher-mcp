@@ -149,9 +149,11 @@ func launchOnce(o BrowserLaunch) (*ProfileBrowser, error) {
 
 // denyDownloads stops the profile browser from saving files. Scrapes with a
 // profile open URLs chosen by the caller, and a document or attachment URL
-// would otherwise land in the host's download folder on every visit.
+// would otherwise land in the host's download folder on every visit. The call
+// is bounded like Connect, so a browser that stops answering cannot hold a
+// lease or a browser slot.
 func denyDownloads(br *rod.Browser) error {
-	return proto.BrowserSetDownloadBehavior{Behavior: proto.BrowserSetDownloadBehaviorBehaviorDeny}.Call(br)
+	return proto.BrowserSetDownloadBehavior{Behavior: proto.BrowserSetDownloadBehaviorBehaviorDeny}.Call(br.Timeout(browserConnectWait))
 }
 
 // Shutdown closes the browser and waits until its process has exited, so

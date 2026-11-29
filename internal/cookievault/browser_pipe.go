@@ -99,6 +99,7 @@ func launchPipe(o BrowserLaunch) (*ProfileBrowser, error) {
 	}
 	pb.Browser = br
 	if err := denyDownloads(br); err != nil {
+		pb.closePipes()
 		pb.Shutdown()
 		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
 	}

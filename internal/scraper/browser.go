@@ -200,7 +200,7 @@ func (bp *browserPool) init(chromePath string) {
 	if err := denyDownloads(browser, ""); err != nil {
 		bp.initErr = fmt.Errorf("chrome download block failed: %w", err)
 		slog.Warn("browser pool init failed", "phase", "deny-downloads", "error", err)
-		_ = browser.Close()
+		_ = browser.Timeout(livenessCheckTimeout).Close()
 		l.Kill()
 		return
 	}
@@ -214,12 +214,13 @@ func (bp *browserPool) init(chromePath string) {
 // download folder, once per visit and with no size limit. The setting is per
 // browser context: ctxID "" covers the default context. Incognito contexts
 // already deny downloads in current Chromium; the call makes that explicit
-// instead of relying on a browser default.
+// instead of relying on a browser default. The call is bounded by
+// livenessCheckTimeout, so a stalled browser cannot hold pool.mu or a slot.
 func denyDownloads(b *rod.Browser, ctxID proto.BrowserBrowserContextID) error {
 	return proto.BrowserSetDownloadBehavior{
 		Behavior:         proto.BrowserSetDownloadBehaviorBehaviorDeny,
 		BrowserContextID: ctxID,
-	}.Call(b)
+	}.Call(b.Timeout(livenessCheckTimeout))
 }
 
 func (bp *browserPool) close() {

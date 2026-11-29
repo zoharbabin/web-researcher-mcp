@@ -12,13 +12,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/proto"
+
 	"github.com/zoharbabin/web-researcher-mcp/internal/cookievault"
 )
 
 // TestScrapeBrowserNeverSavesDownloads checks that the browser tier never writes
 // a file to disk when a URL serves an attachment, in the default context and in
 // the incognito context used for cookie-bearing scrapes. Before the fix, every
-// visit in the default context saved a copy to ~/Downloads.
+// visit in the default context saved a copy to ~/Downloads. Current Chromium
+// already denies downloads in a new incognito context, so that subtest guards
+// against a browser default change. TestDenyDownloadsTargetsContext covers the
+// explicit incognito call.
 func TestScrapeBrowserNeverSavesDownloads(t *testing.T) {
 	skipIfNoChrome(t)
 	home, err := os.UserHomeDir()
@@ -67,5 +74,58 @@ func TestScrapeBrowserNeverSavesDownloads(t *testing.T) {
 				time.Sleep(100 * time.Millisecond)
 			}
 		})
+	}
+}
+
+// TestDenyDownloadsTargetsContext checks that denyDownloads with a context ID
+// overrides that context's own setting: the context is first set to save files
+// into a temp dir, then denied, and a visit to an attachment must leave the dir
+// empty.
+func TestDenyDownloadsTargetsContext(t *testing.T) {
+	skipIfNoChrome(t)
+	l := launcher.New().HeadlessNew(true).Set("no-sandbox")
+	defer l.Cleanup()
+	u, err := l.Launch()
+	if err != nil {
+		t.Fatalf("launch: %v", err)
+	}
+	b := rod.New().ControlURL(u)
+	if err := b.Connect(); err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	defer func() { _ = b.Close() }()
+	inc, err := b.Incognito()
+	if err != nil {
+		t.Fatalf("incognito: %v", err)
+	}
+	dir := t.TempDir()
+	if err := (proto.BrowserSetDownloadBehavior{
+		Behavior:         proto.BrowserSetDownloadBehaviorBehaviorAllow,
+		BrowserContextID: inc.BrowserContextID,
+		DownloadPath:     dir,
+	}).Call(inc); err != nil {
+		t.Fatalf("allow: %v", err)
+	}
+	if err := denyDownloads(inc, inc.BrowserContextID); err != nil {
+		t.Fatalf("denyDownloads: %v", err)
+	}
+
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Disposition", `attachment; filename="probe.docx"`)
+		_, _ = w.Write([]byte("PK\x03\x04 probe"))
+	}))
+	defer ts.Close()
+	page, err := inc.Timeout(15 * time.Second).Page(proto.TargetCreateTarget{URL: "about:blank"})
+	if err != nil {
+		t.Fatalf("page: %v", err)
+	}
+	_ = page.Timeout(10 * time.Second).Navigate(ts.URL + "/probe.docx")
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if entries, _ := os.ReadDir(dir); len(entries) > 0 {
+			t.Fatalf("context saved a download after denyDownloads: %s", entries[0].Name())
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
