@@ -36,7 +36,7 @@ Understanding what backs each provider helps you reason about result overlap and
 | **[Google PSE](https://programmablesearchengine.google.com/)** | Own index | Google's web index |
 | **[Serper](https://serper.dev/)** | Google-backed | Google's web index via API |
 | **[SearchAPI.io](https://www.searchapi.io/)** | Google-backed | Google's web index via API |
-| **[You.com](https://you.com/docs/api-reference/search/v1-search)** | API-backed | You.com search backend for web and news results |
+| **[You.com](https://you.com/docs/api-reference/search/v1-search)** | API-backed | You.com search backend for web results |
 | **[Brave](https://brave.com/search/api/)** | Own independent | Brave's own web crawler and index |
 | **[Exa](https://exa.ai/)** | Own independent | Neural/embedding-based web index |
 | **[Tavily](https://app.tavily.com/)** | Aggregator | Queries multiple existing engines at runtime; scrapes top results; applies AI re-ranking — no proprietary crawled index |
@@ -64,7 +64,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[Google PSE](https://programmablesearchengine.google.com/)** | ✓ | ✓ | ✓ | — | — |
 | **[Serper](https://serper.dev/)** | ✓ | ✓ | ✓ | — | — |
 | **[SearchAPI.io](https://www.searchapi.io/)** | ✓ | ✓ | ✓ | — | — |
-| **[You.com](https://you.com/docs/api-reference/search/v1-search)** | ✓ | — | ✓ | — | — |
+| **[You.com](https://you.com/docs/api-reference/search/v1-search)** | ✓ | — | — | — | — |
 | **[Brave](https://brave.com/search/api/)** | ✓ | ✓ | ✓ | ✓ | — |
 | **[Exa](https://exa.ai/)** | ✓ | — | ✓ | — | ✓ (paid, last-resort) |
 | **[Tavily](https://app.tavily.com/)** | ✓ | — | ✓ | — | — |
@@ -116,7 +116,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | Independent results alongside Google | [Brave](https://brave.com/search/api/) or [Exa](https://exa.ai/) (different indices, no overlap) |
 | Semantic / conceptual search | [Exa](https://exa.ai/) |
 | LLM-ready extracted content | [Tavily](https://app.tavily.com/) |
-| Web + news search with query-aware snippets | [You.com](https://you.com/docs/api-reference/search/v1-search) |
+| Web search with query-aware snippets | [You.com](https://you.com/docs/api-reference/search/v1-search) |
 | Air-gapped or no vendor lock-in | [SearXNG](https://docs.searxng.org/) (self-hosted) |
 | Tech/developer community signal | [HackerNews](https://hn.algolia.com/) |
 | Reddit / community discussion signal | [Reddit](https://www.reddit.com/) |
@@ -136,7 +136,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 
 **[Serper](https://serper.dev/) and [SearchAPI.io](https://www.searchapi.io/)** — Google results without the PSE setup overhead. Serper is the simpler option; SearchAPI.io supports multiple engine backends beyond Google. Both draw from Google — no coverage difference between them or vs. Google PSE.
 
-**[You.com](https://you.com/docs/api-reference/search/v1-search)** — Search API with web and news results in one response. Good when you want a single optional provider that returns LLM-friendly snippets and can surface query-relevant highlights. Requires `YOUDOTCOM_API_KEY`. Image search is not exposed in this integration, so keep an image-capable provider in `SEARCH_ROUTING` if you need image results.
+**[You.com](https://you.com/docs/api-reference/search/v1-search)** — Search API for web results with LLM-friendly snippets and query-relevant highlights. Requires `YOUDOTCOM_API_KEY`. Image and news search are not served: the v1 API has no news section (news articles come back mixed into the web results), so keep an image- or news-capable provider in `SEARCH_ROUTING` for those (#914).
 
 **[Brave](https://brave.com/search/api/)** — Own crawler, own index, privacy-first. Best all-purpose choice when you want index independence from Google/Bing and a generous free tier. Supports web, image, news, and Goggles-based custom result weighting. Also exposes local/map results via `local_search` (the only provider that does) and a LLM context endpoint used by `search_and_scrape` for faster grounding when you're on Brave's Data for AI plan.
 

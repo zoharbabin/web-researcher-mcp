@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 )
@@ -55,16 +54,14 @@ func (y *YouComProvider) Images(_ context.Context, _ ImageSearchParams) ([]Image
 	return nil, nil
 }
 
-func (y *YouComProvider) SupportedOperations() []Operation { return opsWebNews }
+func (y *YouComProvider) SupportedOperations() []Operation { return opsWeb }
 
-func (y *YouComProvider) News(ctx context.Context, params NewsSearchParams) ([]NewsResult, error) {
-	var results []NewsResult
-	err := y.deps.Breaker.Execute(func() error {
-		var e error
-		results, e = y.doNewsSearch(ctx, params)
-		return e
-	})
-	return results, err
+// News is not served (#914). The v1 search API has no news section: news
+// articles come back inside the web results, mixed with other pages, so they
+// cannot be presented as news. SupportedOperations leaves news out, and the
+// Router uses a provider that serves it.
+func (y *YouComProvider) News(_ context.Context, _ NewsSearchParams) ([]NewsResult, error) {
+	return nil, nil
 }
 
 func (y *YouComProvider) doWebSearch(ctx context.Context, params WebSearchParams) ([]SearchResult, error) {
@@ -104,47 +101,6 @@ func (y *YouComProvider) doWebSearch(ctx context.Context, params WebSearchParams
 			Snippet:       snippet,
 			DisplayLink:   extractDisplayLink(r.URL),
 			ExtraSnippets: extra,
-		})
-	}
-	return results, nil
-}
-
-func (y *YouComProvider) doNewsSearch(ctx context.Context, params NewsSearchParams) ([]NewsResult, error) {
-	body := map[string]any{
-		"query":      params.Query,
-		"count":      clamp(params.NumResults, 1, 10),
-		"offset":     clamp(params.Offset, 0, 9),
-		"safesearch": mapYouComSafeSearch(params.Safe),
-		"language":   params.Language,
-		"country":    strings.ToUpper(params.Country),
-		"freshness":  mapYouComFreshness(params.Freshness),
-	}
-	if body["safesearch"] == "" {
-		delete(body, "safesearch")
-	}
-	if body["language"] == "" {
-		delete(body, "language")
-	}
-	if body["country"] == "" {
-		delete(body, "country")
-	}
-	if body["freshness"] == "" {
-		delete(body, "freshness")
-	}
-
-	var resp youComResponse
-	if err := y.doRequest(ctx, body, &resp); err != nil {
-		return nil, err
-	}
-
-	results := make([]NewsResult, 0, len(resp.Results.News))
-	for _, r := range resp.Results.News {
-		results = append(results, NewsResult{
-			Title:       r.Title,
-			URL:         r.URL,
-			Source:      extractDisplayLink(r.URL),
-			PublishedAt: normalizePublishedAt(r.PageAge, time.Now()),
-			Snippet:     r.Description,
 		})
 	}
 	return results, nil
@@ -229,8 +185,7 @@ func pickYouComSnippet(snippets []string, description string) (string, []string)
 
 type youComResponse struct {
 	Results struct {
-		Web  []youComWebResult  `json:"web"`
-		News []youComNewsResult `json:"news"`
+		Web []youComWebResult `json:"web"`
 	} `json:"results"`
 }
 
@@ -239,11 +194,4 @@ type youComWebResult struct {
 	Title       string   `json:"title"`
 	Description string   `json:"description"`
 	Snippets    []string `json:"snippets"`
-}
-
-type youComNewsResult struct {
-	URL         string `json:"url"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	PageAge     string `json:"page_age"`
 }

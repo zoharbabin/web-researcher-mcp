@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
@@ -105,54 +106,30 @@ func TestYouComProvider_WebSearch(t *testing.T) {
 	}
 }
 
-func TestYouComProvider_NewsSearch(t *testing.T) {
+// TestYouComProvider_DoesNotServeNews (#914): the v1 search API has no news
+// section, so You.com no longer declares news. News makes no request and
+// returns nothing, and the Router leaves it out of news routing.
+func TestYouComProvider_DoesNotServeNews(t *testing.T) {
 	t.Parallel()
 
+	var requests atomic.Int32
 	p := newYouComTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatalf("failed to decode request body: %v", err)
-		}
-		if got := body["freshness"]; got != "month" {
-			t.Fatalf("freshness = %v, want month", got)
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"results": map[string]any{
-				"news": []map[string]any{
-					{
-						"url":         "https://news.example.com/story",
-						"title":       "News headline",
-						"description": "News summary",
-						"page_age":    "2026-08-24T15:04:05",
-					},
-				},
-			},
-		})
+		requests.Add(1)
+		_ = json.NewEncoder(w).Encode(map[string]any{"results": map[string]any{"web": []map[string]any{{"url": "https://example.com", "title": "x"}}}})
 	})
 
-	results, err := p.News(context.Background(), NewsSearchParams{
-		Query:     "example news",
-		Freshness: "month",
-	})
-	if err != nil {
-		t.Fatalf("News() error = %v", err)
+	if Supports(p, OpNews) {
+		t.Error("You.com must not declare news: the API returns no news section")
 	}
-	if len(results) != 1 {
-		t.Fatalf("len(results) = %d, want 1", len(results))
+	if !Supports(p, OpWeb) {
+		t.Error("You.com must still declare web")
 	}
-	got := results[0]
-	if got.Title != "News headline" || got.URL != "https://news.example.com/story" {
-		t.Fatalf("result = %+v", got)
+	results, err := p.News(context.Background(), NewsSearchParams{Query: "example news", Freshness: "week"})
+	if err != nil || results != nil {
+		t.Errorf("News() = %v, %v, want nil, nil", results, err)
 	}
-	if got.Source != "news.example.com" {
-		t.Fatalf("Source = %q, want news.example.com", got.Source)
-	}
-	if got.Snippet != "News summary" {
-		t.Fatalf("Snippet = %q, want News summary", got.Snippet)
-	}
-	if got.PublishedAt == "" || !strings.HasPrefix(got.PublishedAt, "2026-08-24T") {
-		t.Fatalf("PublishedAt = %q, want RFC3339 timestamp for 2026-08-24", got.PublishedAt)
+	if n := requests.Load(); n != 0 {
+		t.Errorf("News() made %d request(s), want none", n)
 	}
 }
 

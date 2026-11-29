@@ -56,23 +56,4 @@ func TestYouComLiveIntegration(t *testing.T) {
 			t.Fatal("expected at least one result")
 		}
 	})
-
-	t.Run("news search returns dated results", func(t *testing.T) {
-		results, err := provider.News(context.Background(), NewsSearchParams{
-			Query:      "latest news today artificial intelligence regulation",
-			NumResults: 3,
-			Freshness:  "week",
-		})
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if len(results) == 0 {
-			t.Fatal("expected at least one news result (query has news intent)")
-		}
-		r := results[0]
-		t.Logf("first news result: %s — %s (%s)", r.Title, r.Source, r.PublishedAt)
-		if r.Source == "" {
-			t.Errorf("expected non-empty source, got %+v", r)
-		}
-	})
 }

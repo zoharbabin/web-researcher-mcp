@@ -464,7 +464,7 @@ You choose which search engine powers your research. All of them work with lense
 | **SearXNG** | Yes | Yes | Yes | Self-hosted, privacy-first, air-gapped deployments |
 | **degoog** | Yes | Yes | Yes | Self-hosted metasearch, no API keys; quality depends on the engines you install |
 | **SearchAPI.io** | Yes | Yes | Yes | Unified API with multiple engine backends |
-| **You.com** | Yes | — | Yes | Web and news search via the You.com API |
+| **You.com** | Yes | — | — | Web search via the You.com API |
 | **Tavily** | Yes | — | Yes | AI-agent search; clean, LLM-ready content |
 | **Exa** | Yes | — | Yes | Neural/semantic search; also backs `academic_search` and the optional paid scrape tier |
 | **Hacker News** | HN only | — | Yes | Zero-config (HN Algolia index); searches HN threads, not the full web |
