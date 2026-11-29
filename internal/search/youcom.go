@@ -16,7 +16,7 @@ const (
 	youComSearchURL = "https://ydc-index.io/v1/search"
 )
 
-// YouComProvider uses You.com's Search API as an optional web and news source.
+// YouComProvider uses You.com's Search API as an optional web source.
 // It is intentionally read-only and degrades gracefully when a sub-capability
 // is unavailable.
 type YouComProvider struct {
