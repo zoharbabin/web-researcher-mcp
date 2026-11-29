@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -877,5 +878,93 @@ func TestResolvePaperURLNonArxivStillFails(t *testing.T) {
 	u, _, errResult, fetchErr := resolvePaperURL(context.Background(), deps, "abc123")
 	if u != "" || errResult != nil || fetchErr == nil {
 		t.Errorf("url=%q errResult=%v fetchErr=%v, want an empty URL and the upstream error", u, errResult, fetchErr)
+	}
+}
+
+// recordingPaperFetcher returns a fixed record and remembers the ID it was asked for.
+type recordingPaperFetcher struct {
+	mu  sync.Mutex
+	id  string
+	rec *search.AcademicResult
+}
+
+func (f *recordingPaperFetcher) Name() string { return "semanticscholar" }
+func (f *recordingPaperFetcher) Metadata() search.ProviderMeta {
+	return search.ProviderMeta{Regions: []string{"*"}, RateClass: "free", Description: "mock S2 that records the lookup ID"}
+}
+func (f *recordingPaperFetcher) Scholarly(_ context.Context, _ search.AcademicSearchParams) ([]search.AcademicResult, error) {
+	return nil, nil
+}
+func (f *recordingPaperFetcher) FetchPaper(_ context.Context, id string) (*search.AcademicResult, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.id = id
+	return f.rec, nil
+}
+func (f *recordingPaperFetcher) lookedUp() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.id
+}
+
+func depsWithFetcher(f search.AcademicProvider) Dependencies {
+	deps := setupTestDeps()
+	deps.AcademicProviders = map[string]search.AcademicProvider{"semanticscholar": f}
+	return deps
+}
+
+// TestResolvePaperURLArxivLookupUsesSemanticScholarIDForm: Semantic Scholar
+// knows an arXiv paper as ARXIV:<id>. A prefix or version typed by the caller
+// made it miss (404 for arxiv:1706.03762v5).
+func TestResolvePaperURLArxivLookupUsesSemanticScholarIDForm(t *testing.T) {
+	t.Parallel()
+	for _, in := range []string{"arXiv:1706.03762", "1706.03762", "arxiv:1706.03762v5"} {
+		f := &recordingPaperFetcher{}
+		_, _, _, _ = resolvePaperURL(context.Background(), depsWithFetcher(f), in)
+		if got := f.lookedUp(); got != "ARXIV:1706.03762" {
+			t.Errorf("%q: Semantic Scholar was asked for %q, want ARXIV:1706.03762", in, got)
+		}
+	}
+	// Other IDs are passed through unchanged.
+	f := &recordingPaperFetcher{}
+	_, _, _, _ = resolvePaperURL(context.Background(), depsWithFetcher(f), "abc123")
+	if got := f.lookedUp(); got != "abc123" {
+		t.Errorf("a plain paper ID was sent as %q, want abc123", got)
+	}
+}
+
+// TestResolvePaperURLArxivPrefersFreePDFOverLandingPage: a Semantic Scholar
+// record with no open-access PDF points at the publisher's page (doi.org). An
+// arXiv ID has a free PDF, so that is scraped, and the record is kept as the
+// metadata.
+func TestResolvePaperURLArxivPrefersFreePDFOverLandingPage(t *testing.T) {
+	t.Parallel()
+	rec := &search.AcademicResult{Title: "Attention Is All You Need", URL: "https://doi.org/10.5555/3295222.3295349", Source: "semanticscholar"}
+	u, meta, errResult, fetchErr := resolvePaperURL(context.Background(), depsWithFetcher(&recordingPaperFetcher{rec: rec}), "arXiv:1706.03762")
+	if errResult != nil || fetchErr != nil {
+		t.Fatalf("errResult = %v, fetchErr = %v", errResult, fetchErr)
+	}
+	if u != "https://arxiv.org/pdf/1706.03762" {
+		t.Errorf("url = %q, want the free arXiv PDF, not the publisher page", u)
+	}
+	if meta == nil || meta.Title != rec.Title {
+		t.Errorf("meta = %+v, want the Semantic Scholar record kept", meta)
+	}
+	// A record that already has an open-access PDF keeps using it.
+	rec2 := &search.AcademicResult{Title: "T", URL: "https://example.org/landing", PDFUrl: "https://example.org/paper.pdf"}
+	u2, _, _, _ := resolvePaperURL(context.Background(), depsWithFetcher(&recordingPaperFetcher{rec: rec2}), "arXiv:1706.03762")
+	if u2 != "https://example.org/paper.pdf" {
+		t.Errorf("url = %q, want the record's own PDF", u2)
+	}
+}
+
+// TestResolvePaperURLArxivFallbackKeepsRecord: when the arXiv DOI lookup finds
+// nothing, the Semantic Scholar record is still returned as metadata.
+func TestResolvePaperURLArxivFallbackKeepsRecord(t *testing.T) {
+	t.Parallel()
+	rec := &search.AcademicResult{Title: "From Semantic Scholar"}
+	_, meta, _, _ := resolvePaperURL(context.Background(), depsWithFetcher(&recordingPaperFetcher{rec: rec}), "arXiv:1706.03762")
+	if meta == nil || meta.Title != rec.Title {
+		t.Errorf("meta = %+v, want the Semantic Scholar record kept", meta)
 	}
 }
