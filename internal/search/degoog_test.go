@@ -658,6 +658,9 @@ func TestDegoogProvider_ErrorsNeverContainKey(t *testing.T) {
 		{200, degoogBody(nil, []map[string]any{echo("blocked"), echo("captcha")})},
 		{200, degoogBody(nil, []map[string]any{echo("ok"), echo("timeout")})},
 		{200, degoogBody(nil, []map[string]any{echo(key)})},
+		// Characters the filter drops must not rebuild the key, and a key
+		// nested in another copy must not survive one removal pass.
+		{200, degoogBody(nil, []map[string]any{{"id": "sekrit!-KEY-123", "status": "blocked"}, {"id": "sekrsekrit-KEY-123it-KEY-123", "status": "captcha"}})},
 	}
 	for _, b := range bodies {
 		_, ts := newDegoogFake(t, jsonReply(b.status, b.body))

@@ -304,12 +304,26 @@ func (d *DegoogProvider) engineList(ts []degoogTiming) string {
 	return strings.Join(parts, ", ")
 }
 
+// safeToken keeps only [A-Za-z0-9._-], removes the API key, and cuts the
+// result to degoogMaxTokenLen. The key is removed after filtering, and until
+// none is left, so neither dropped characters nor a key nested inside another
+// copy can rebuild it.
 func (d *DegoogProvider) safeToken(s string) string {
-	if d.apiKey != "" {
-		s = strings.ReplaceAll(s, d.apiKey, "")
+	s = degoogKeepSafe(s)
+	if k := degoogKeepSafe(d.apiKey); k != "" {
+		for strings.Contains(s, k) {
+			s = strings.ReplaceAll(s, k, "")
+		}
 	}
+	if len(s) > degoogMaxTokenLen {
+		s = s[:degoogMaxTokenLen]
+	}
+	return s
+}
+
+func degoogKeepSafe(s string) string {
 	var b strings.Builder
-	for i := 0; i < len(s) && b.Len() < degoogMaxTokenLen; i++ {
+	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '-' {
 			b.WriteByte(c)

@@ -23,6 +23,9 @@ func TestDegoogErrorClassification(t *testing.T) {
 			w.WriteHeader(403)
 		case "busy":
 			w.WriteHeader(429)
+		case "lookalike":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"results":[],"engineTimings":[{"id":"bing401","status":"blocked"},{"id":"quota429","status":"rate_limited"},{"id":"unauthorized","status":"captcha"}]}`))
 		default:
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"results":[],"engineTimings":[{"id":"reddit","status":"blocked"},{"id":"core","status":"captcha"}]}`))
@@ -48,6 +51,7 @@ func TestDegoogErrorClassification(t *testing.T) {
 		{"403 honeypot ban is not auth", ts.URL, "banned", false, false},
 		{"429", ts.URL, "busy", false, true},
 		{"engines named like providers", ts.URL, "engines", false, false},
+		{"engine ids that look like auth and quota errors", ts.URL, "lookalike", false, false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
