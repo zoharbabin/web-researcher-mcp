@@ -67,12 +67,20 @@ body:
     id: search-provider
     attributes:
       label: Search Provider
-      description: Which search provider are you using?
+      description: Which search provider are you using? If you route across several (SEARCH_ROUTING), pick "Several".
       options:
-        - Google Custom Search (default)
+        - DuckDuckGo (default, no key)
         - Brave Search
+        - Google Custom Search
         - Serper
         - SearXNG
+        - degoog
+        - Tavily
+        - Exa
+        - You.com
+        - SearchAPI.io
+        - Several (SEARCH_ROUTING)
+        - Other
         - Not applicable
 
   - type: input
