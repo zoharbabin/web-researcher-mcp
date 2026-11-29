@@ -108,6 +108,16 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 		return out, hits, base
 	}
 
+	// capHeld checks the attempt cap: nothing past num_results + 3 is fetched.
+	capHeld := func(t *testing.T, hits func(int) int32, from int) {
+		t.Helper()
+		for i := from; i <= 10; i++ {
+			if n := hits(i); n != 0 {
+				t.Errorf("/%d fetched %d times, want 0 (past the num_results + 3 cap)", i, n)
+			}
+		}
+	}
+
 	t.Run("blocked_page_replaced", func(t *testing.T) {
 		out, hits, base := call(t, map[int]string{1: "ok", 2: "403"}, "Eiffel Tower blocked", 3)
 		refillE2EPaths(t, "sources", out["sources"], base, "/1", "/3", "/4")
@@ -116,11 +126,26 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 			t.Errorf("status = %v, want complete", out["status"])
 		}
 		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 1, "urlsScraped": 3, "urlsFailed": 1, "urlsSearched": 6})
-		for i := 5; i <= 10; i++ {
-			if n := hits(i); n != 0 {
-				t.Errorf("/%d fetched %d times, want 0", i, n)
+		// The refill wave tries the whole pool (/4-/6) and keeps only /4.
+		for i := 4; i <= 6; i++ {
+			if hits(i) == 0 {
+				t.Errorf("/%d was not tried by the refill wave", i)
 			}
 		}
+		capHeld(t, hits, 7)
+	})
+
+	t.Run("refill_page_fails_too", func(t *testing.T) {
+		// /2 is blocked and so is its first refill /4 (a site that blocks scrapers
+		// often ranks twice). /5 covers the gap and /6 is dropped.
+		out, hits, base := call(t, map[int]string{2: "403", 4: "403"}, "Eiffel Tower refill fails too", 3)
+		refillE2EPaths(t, "sources", out["sources"], base, "/1", "/3", "/5")
+		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/4")
+		if out["status"] != "complete" {
+			t.Errorf("status = %v, want complete", out["status"])
+		}
+		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 1, "urlsScraped": 3, "urlsFailed": 2})
+		capHeld(t, hits, 7)
 	})
 
 	t.Run("empty_pages_replaced", func(t *testing.T) {
@@ -149,51 +174,44 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 
 	t.Run("refill_runs_out_partial", func(t *testing.T) {
 		// Only /1 is readable. Wave 1 tries /1../3 (2 fail). The refill wave
-		// tries one candidate per failed slot (/4, /5), which also fail. The
-		// tool delivers 1 source, reports partial, and never touches /6.
+		// tries the whole pool (/4-/6), which also fails. The tool delivers 1
+		// source, reports partial, lists all 5 failures, and never goes past /6.
 		routes := map[int]string{}
 		for i := 2; i <= 10; i++ {
 			routes[i] = "403"
 		}
 		out, hits, base := call(t, routes, "Eiffel Tower partial", 3)
 		refillE2EPaths(t, "sources", out["sources"], base, "/1")
-		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/3", "/4", "/5")
+		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/3", "/4", "/5", "/6")
 		if out["status"] != "partial" {
 			t.Errorf("status = %v, want partial", out["status"])
 		}
-		refillE2ESummary(t, out, map[string]float64{"urlsScraped": 1, "urlsFailed": 4, "urlsReplaced": 0, "urlsSearched": 6})
-		for i := 6; i <= 10; i++ {
-			if n := hits(i); n != 0 {
-				t.Errorf("/%d fetched %d times, want 0", i, n)
-			}
-		}
+		refillE2ESummary(t, out, map[string]float64{"urlsScraped": 1, "urlsFailed": 5, "urlsReplaced": 0, "urlsSearched": 6})
+		capHeld(t, hits, 7)
 	})
 
-	t.Run("empty_refill_not_replaced", func(t *testing.T) {
-		// /2 is blocked. Its refill /4.pdf scrapes as an empty success, so it
-		// is listed, not counted as replaced, and not refilled again.
+	t.Run("empty_refill_covered_by_next", func(t *testing.T) {
+		// /2 is blocked. Its first refill /4.pdf scrapes as an empty success, so
+		// it is listed and not counted as replaced. /5 covers the gap.
 		out, hits, base := call(t, map[int]string{2: "403", 4: "scan"}, "Eiffel Tower empty refill", 3)
-		refillE2EPaths(t, "sources", out["sources"], base, "/1", "/3")
+		refillE2EPaths(t, "sources", out["sources"], base, "/1", "/3", "/5")
 		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/2", "/4.pdf")
 		if failures, _ := out["scrapeFailures"].([]any); len(failures) == 2 {
 			if m, _ := failures[1].(map[string]any); m["kind"] != "content_empty" {
 				t.Errorf("/4.pdf kind = %v, want content_empty", m["kind"])
 			}
 		}
-		if out["status"] != "partial" {
-			t.Errorf("status = %v, want partial", out["status"])
+		if out["status"] != "complete" {
+			t.Errorf("status = %v, want complete", out["status"])
 		}
-		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 0, "urlsScraped": 2, "urlsFailed": 2})
-		for i := 5; i <= 10; i++ {
-			if n := hits(i); n != 0 {
-				t.Errorf("/%d fetched %d times, want 0", i, n)
-			}
-		}
+		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 1, "urlsScraped": 3, "urlsFailed": 2})
+		capHeld(t, hits, 7)
 	})
 
 	t.Run("rank_order_with_mixed_failures", func(t *testing.T) {
-		// #1 blocked and #3 empty in wave 1. Wave 2 adds /4 and /5, appended
-		// after /2, so delivered sources stay in rank order.
+		// #1 blocked and #3 empty in wave 1. The refill wave keeps /4 and /5,
+		// appended after /2, so delivered sources stay in rank order. /6 is
+		// tried with the pool and dropped.
 		out, hits, base := call(t, map[int]string{1: "403", 3: "empty"}, "Eiffel Tower mixed", 3)
 		refillE2EPaths(t, "sources", out["sources"], base, "/2", "/4", "/5")
 		refillE2EPaths(t, "scrapeFailures", out["scrapeFailures"], base, "/1", "/3")
@@ -201,11 +219,7 @@ func TestSearchAndScrapeRefill_E2E(t *testing.T) {
 			t.Errorf("status = %v, want complete", out["status"])
 		}
 		refillE2ESummary(t, out, map[string]float64{"urlsReplaced": 2, "urlsScraped": 3, "urlsFailed": 2})
-		for i := 6; i <= 10; i++ {
-			if n := hits(i); n != 0 {
-				t.Errorf("/%d fetched %d times, want 0", i, n)
-			}
-		}
+		capHeld(t, hits, 7)
 	})
 
 	t.Run("all_fail", func(t *testing.T) {

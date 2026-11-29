@@ -348,11 +348,15 @@ func scrapeCandidates(results []search.SearchResult, limit int) []search.SearchR
 	return out
 }
 
-// scrapeWithRefill scrapes the first n candidates in parallel. Then it runs
-// one refill wave, also in parallel: for each unreadable page it scrapes the
-// next unused candidate. Results come back in candidate (rank) order. replaced
-// counts readable refills. Total attempts never exceed len(candidates). The
-// refill is skipped once ctx is done, since nobody is waiting for it.
+// scrapeWithRefill scrapes the first n candidates in parallel. If some are
+// unreadable, it runs one refill wave, also in parallel, over every unused
+// candidate, and keeps the first readable ones in rank order until the
+// shortfall is covered. The wave tries the whole pool, not one page per
+// failure, because a refill page can fail too (a site that blocks scrapers
+// often ranks twice). Results after the last page kept are dropped, with their
+// failures. replaced counts readable refills kept. Total attempts never exceed
+// len(candidates). The refill is skipped once ctx is done, since nobody is
+// waiting for it.
 func scrapeWithRefill(ctx context.Context, deps Dependencies, candidates []search.SearchResult, n, maxLen int) (results []scrapeResult, replaced int) {
 	first := candidates[:min(n, len(candidates))]
 	results = parallelScrape(ctx, deps, first, maxLen)
@@ -363,17 +367,21 @@ func scrapeWithRefill(ctx context.Context, deps Dependencies, candidates []searc
 		}
 	}
 	pool := candidates[len(first):]
-	k := min(failed, len(pool))
-	if k == 0 || ctx.Err() != nil {
+	if failed == 0 || len(pool) == 0 || ctx.Err() != nil {
 		return results, 0
 	}
-	refill := parallelScrape(ctx, deps, pool[:k], maxLen)
-	for _, r := range refill {
+	need := failed
+	for _, r := range parallelScrape(ctx, deps, pool, maxLen) {
+		if need == 0 {
+			break
+		}
+		results = append(results, r)
 		if !r.unreadable() {
 			replaced++
+			need--
 		}
 	}
-	return append(results, refill...), replaced
+	return results, replaced
 }
 
 type sourceOutput struct {

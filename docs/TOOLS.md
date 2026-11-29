@@ -624,7 +624,7 @@ type PipelineSummary struct {
 
 1. Search for `num_results + 3` results (one search request per call, as before) and drop duplicate URLs
 2. Scrape the first `num_results` in parallel (bounded by `MAX_SCRAPE_CONCURRENCY`, default 5)
-3. Refill once: for each page that failed or had no text, scrape the next unused result, all in parallel. At most `num_results + 3` attempts in total. Skipped when the request was canceled. Sources keep search-rank order
+3. Refill once: if any page failed or had no text, scrape every unused result in parallel (a refill page can fail too), and keep the first readable ones in search-rank order until the shortfall is covered. Pages after the last one kept are not reported. At most `num_results + 3` attempts in total. Skipped when the request was canceled
 4. If `deduplicate`: paragraph-level djb2 hashing, drop blocks whose hash exactly matches one already seen (exact-match dedup, not fuzzy similarity)
 5. Score sources by quality (weighted: relevance 35%, freshness 20%, authority 25%, content 20%)
 6. If `filter_by_query`: extract keywords, remove sources below relevance threshold. A dropped source is never refilled

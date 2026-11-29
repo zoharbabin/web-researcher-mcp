@@ -262,7 +262,7 @@ For exact versions, see `go.mod`. All dependencies use MIT, Apache 2.0, or BSD l
 | Scrape (browser) | 2-10s | go-rod headless, bounded to MaxBrowserConcurrency (independent pool, #472) |
 | YouTube transcript | 1-5s | 3-strategy: captions → timedtext API → description |
 | Hacker News item/list/user | 200-700ms | Native HN Firebase REST; story + top comments fetched in parallel |
-| search_and_scrape | 2-15s | Parallel scrape (semaphore, default 5), plus one refill wave when pages fail |
+| search_and_scrape | 2-15s | Parallel scrape (semaphore, default 5), plus one refill wave over the unused results when pages fail |
 
 ## Concurrency Limits
 
