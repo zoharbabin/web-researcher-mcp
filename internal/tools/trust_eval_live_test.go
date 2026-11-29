@@ -283,11 +283,15 @@ func TestTrustSuiteAccuracy_Mischaracterization(t *testing.T) {
 	// Note: the windowed coverage (#177) correctly catches these; a claim that
 	// merely shares stray generic terms ("war", "signed") stays at the conservative
 	// `partially_addressed` by design — under-flagging, never false-accusing.
+	// Since #523 a term also matches its inflections ("describes" matches
+	// "described"), so a gold claim must avoid inflectable generic words. The
+	// earlier physics claim used "describes" and drifted to partially_addressed
+	// (recall 0.50) with no change in what the tool is meant to do.
 	cases := []claimCase{
 		{"on-topic claim addressed", "https://en.wikipedia.org/wiki/CRISPR",
 			"CRISPR is a gene editing technology", false},
 		{"off-topic physics claim flagged", "https://en.wikipedia.org/wiki/CRISPR",
-			"quantum chromodynamics describes the confinement of gluons and quarks", true},
+			"Gluon confinement and asymptotic freedom in quantum chromodynamics", true},
 		{"off-topic history claim flagged", "https://en.wikipedia.org/wiki/CRISPR",
 			"Napoleon Bonaparte was crowned Emperor of the French in 1804", true},
 	}
@@ -303,6 +307,12 @@ func TestTrustSuiteAccuracy_Mischaracterization(t *testing.T) {
 		t.Logf("%-32s support=%q mischaracterized=%v(want %v)", c.name, r.ClaimSupport, gotMis, c.wantMischaracterized)
 	}
 	mis.report(t, "mischaracterization")
+	// These gold claims share no vocabulary with the page, so every one must be
+	// flagged. A drop in recall (a missed flag) failed nothing before, and the
+	// check went from 1.00 to 0.50 unnoticed after #523 added inflection matching.
+	if mis.fn > 0 {
+		t.Errorf("mischaracterization recall dropped: %d off-topic claim(s) not flagged (tp=%d fn=%d)", mis.fn, mis.tp, mis.fn)
+	}
 }
 
 // TestTrustSuiteAccuracy_VerifyCitationClaim mirrors the corpus mischaracterization
@@ -612,7 +622,13 @@ func TestTrustSuiteAccuracy_LegalSearchCaseName(t *testing.T) {
 				"num_results": 5,
 			})
 			if res.IsError {
-				t.Fatalf("legal_search(%s) returned a tool error: %v", c.query, res.Content)
+				msg := ""
+				if len(res.Content) > 0 {
+					if tc, ok := res.Content[0].(*mcp.TextContent); ok {
+						msg = tc.Text
+					}
+				}
+				t.Fatalf("legal_search(%s) returned a tool error: %s", c.query, msg)
 			}
 			result, _ := out["cases"].([]any)
 			if len(result) == 0 {
