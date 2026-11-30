@@ -24,7 +24,11 @@ type Config struct {
 	// PublicURL is the canonical public URL of the MCP endpoint, published as the
 	// remote in the Server Card. Empty falls back to OAUTH_RESOURCE_URL, then
 	// OAUTH_AUDIENCE, when those are http(s) URLs.
-	PublicURL              string
+	PublicURL string
+	// MRTRStateKey signs the requestState of multi round-trip requests. Empty
+	// means a random per-process key, which only works when every retry reaches
+	// the same process (STDIO, one pod). Set it on multi-pod HTTP deployments.
+	MRTRStateKey           string
 	HTTP                   HTTPConfig
 	CacheDir               string
 	CacheMaxMemoryMB       int
@@ -311,7 +315,11 @@ type ResearchPanelConfig struct {
 	PriceTablePath  string  // RESEARCH_PANEL_PRICE_TABLE_PATH — operator-managed JSON {"model_id":{"input_per_1k":0.003,"output_per_1k":0.015}}
 	MaxCallCostUSD  float64 // RESEARCH_PANEL_MAX_CALL_COST_USD — per-call pre-flight hard cap; 0 = no cap
 	MaxDailyCostUSD float64 // RESEARCH_PANEL_MAX_DAILY_COST_USD — per-tenant daily spend cap; 0 = no cap
-	DryRun          bool    // RESEARCH_PANEL_DRY_RUN — return cost estimates only, call no models
+	// ConfirmAboveCostUSD, when >0, makes a call whose pre-flight estimate is
+	// above it ask the user to confirm (MCP elicitation, multi round-trip) before
+	// any model is queried. Only asks clients that declare elicitation. 0 = never ask.
+	ConfirmAboveCostUSD float64 // RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD
+	DryRun              bool    // RESEARCH_PANEL_DRY_RUN — return cost estimates only, call no models
 }
 
 func Load() (*Config, error) {
@@ -655,8 +663,9 @@ func Load() (*Config, error) {
 		// browser requests. Operators set ALLOWED_ORIGINS to their client's origin,
 		// or CORS_STRICT=false to restore the legacy reflect-any-Origin behavior.
 		// HTTP/browser-only — STDIO and backend-to-backend clients are unaffected.
-		CORSStrict: envBool("CORS_STRICT", true),
-		PublicURL:  os.Getenv("PUBLIC_URL"),
+		CORSStrict:   envBool("CORS_STRICT", true),
+		PublicURL:    os.Getenv("PUBLIC_URL"),
+		MRTRStateKey: os.Getenv("MRTR_STATE_KEY"),
 		HTTP: HTTPConfig{
 			ReadHeaderTimeout: envDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
 			ReadTimeout:       envDuration("HTTP_READ_TIMEOUT", 30*time.Second),
@@ -751,18 +760,19 @@ func Load() (*Config, error) {
 			ResetTimeoutSecs: envInt("CIRCUIT_RESET_TIMEOUT_SECONDS", 60),
 		},
 		ResearchPanel: ResearchPanelConfig{
-			OpenRouterAPIKey: os.Getenv("OPENROUTER_API_KEY"),
-			OpenAIAPIKey:     os.Getenv("OPENAI_API_KEY"),
-			AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),
-			GoogleAIAPIKey:   os.Getenv("GOOGLE_AI_API_KEY"),
-			OllamaBaseURL:    os.Getenv("OLLAMA_BASE_URL"),
-			LMStudioBaseURL:  os.Getenv("LM_STUDIO_BASE_URL"),
-			DefaultModels:    splitCSV(os.Getenv("RESEARCH_PANEL_DEFAULT_MODELS")),
-			MaxModels:        envInt("RESEARCH_PANEL_MAX_MODELS", 3),
-			PriceTablePath:   os.Getenv("RESEARCH_PANEL_PRICE_TABLE_PATH"),
-			MaxCallCostUSD:   envFloat("RESEARCH_PANEL_MAX_CALL_COST_USD", 0),
-			MaxDailyCostUSD:  envFloat("RESEARCH_PANEL_MAX_DAILY_COST_USD", 0),
-			DryRun:           envBool("RESEARCH_PANEL_DRY_RUN", false),
+			OpenRouterAPIKey:    os.Getenv("OPENROUTER_API_KEY"),
+			OpenAIAPIKey:        os.Getenv("OPENAI_API_KEY"),
+			AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
+			GoogleAIAPIKey:      os.Getenv("GOOGLE_AI_API_KEY"),
+			OllamaBaseURL:       os.Getenv("OLLAMA_BASE_URL"),
+			LMStudioBaseURL:     os.Getenv("LM_STUDIO_BASE_URL"),
+			DefaultModels:       splitCSV(os.Getenv("RESEARCH_PANEL_DEFAULT_MODELS")),
+			MaxModels:           envInt("RESEARCH_PANEL_MAX_MODELS", 3),
+			PriceTablePath:      os.Getenv("RESEARCH_PANEL_PRICE_TABLE_PATH"),
+			MaxCallCostUSD:      envFloat("RESEARCH_PANEL_MAX_CALL_COST_USD", 0),
+			MaxDailyCostUSD:     envFloat("RESEARCH_PANEL_MAX_DAILY_COST_USD", 0),
+			ConfirmAboveCostUSD: envFloat("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", 0),
+			DryRun:              envBool("RESEARCH_PANEL_DRY_RUN", false),
 
 			OpenAIModel:              os.Getenv("RESEARCH_PANEL_OPENAI_MODEL"),
 			AnthropicModel:           os.Getenv("RESEARCH_PANEL_ANTHROPIC_MODEL"),

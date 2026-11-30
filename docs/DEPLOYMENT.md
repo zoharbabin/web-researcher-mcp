@@ -440,6 +440,8 @@ Each structured-domain provider gets an independent circuit breaker and uses the
 | `RESEARCH_PANEL_DEFAULT_MODELS` | Comma-separated `<provider>/<model-id>` list that replaces the auto-detected panel | — |
 | `RESEARCH_PANEL_MAX_MODELS` | Cap on default panel size | `3` |
 | `RESEARCH_PANEL_PRICE_TABLE_PATH` | JSON price table for cost estimates | — |
+| `RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD` | Ask the user to confirm (elicitation, multi round-trip) before a `research_panel` call whose pre-flight estimate is above this. Only clients that declare elicitation are asked. `0` = never ask | `0` |
+| `MRTR_STATE_KEY` | Secret that signs the `requestState` of multi round-trip requests. Empty uses a random per-process key, which fails when a retry reaches another pod, so set it on multi-pod HTTP. Never logged | random per process |
 | `RESEARCH_PANEL_MAX_CALL_COST_USD` | Reject a call whose pre-flight estimate exceeds this. `0` = no cap | `0` |
 | `RESEARCH_PANEL_MAX_DAILY_COST_USD` | Per-tenant spend cap over a rolling 24h window. `0` = no cap | `0` |
 | `RESEARCH_PANEL_DRY_RUN` | Return the cost estimate and call no model | `false` |

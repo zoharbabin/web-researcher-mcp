@@ -85,6 +85,9 @@ type PanelCostGuard struct {
 	MaxCallUSD  float64 // 0 = no per-call cap
 	MaxDailyUSD float64 // 0 = no per-tenant daily cap
 	DryRun      bool
+	// ConfirmAboveUSD: a call whose estimate is above this asks the user to
+	// confirm first (only clients that can answer). 0 = never ask.
+	ConfirmAboveUSD float64
 
 	store persist.Store
 	mu    sync.Mutex
@@ -109,12 +112,13 @@ func NewPanelCostGuard(cfg config.ResearchPanelConfig, store persist.Store) (*Pa
 		return nil, err
 	}
 	return &PanelCostGuard{
-		Prices:      prices,
-		MaxCallUSD:  cfg.MaxCallCostUSD,
-		MaxDailyUSD: cfg.MaxDailyCostUSD,
-		DryRun:      cfg.DryRun,
-		store:       store,
-		tenants:     make(map[string]*tenantSpend),
+		Prices:          prices,
+		MaxCallUSD:      cfg.MaxCallCostUSD,
+		MaxDailyUSD:     cfg.MaxDailyCostUSD,
+		DryRun:          cfg.DryRun,
+		ConfirmAboveUSD: cfg.ConfirmAboveCostUSD,
+		store:           store,
+		tenants:         make(map[string]*tenantSpend),
 	}, nil
 }
 
@@ -150,6 +154,12 @@ func (g *PanelCostGuard) EstimateCall(panel []ModelProvider, question string) fl
 // cap. Always false when no cap is configured. nil-safe.
 func (g *PanelCostGuard) ExceedsCallCap(estimatedUSD float64) bool {
 	return g != nil && g.MaxCallUSD > 0 && estimatedUSD > g.MaxCallUSD
+}
+
+// NeedsConfirmation reports whether a call with this estimate should ask the
+// user before running. False when no threshold is set. nil-safe.
+func (g *PanelCostGuard) NeedsConfirmation(estimatedUSD float64) bool {
+	return g != nil && g.ConfirmAboveUSD > 0 && estimatedUSD > g.ConfirmAboveUSD
 }
 
 // getTenantSpend returns (lazily creating and hydrating from the store) the

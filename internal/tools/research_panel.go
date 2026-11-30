@@ -145,6 +145,14 @@ func registerResearchPanel(srv *mcp.Server, deps Dependencies) {
 			return toolError(fmt.Sprintf("estimated cost $%.4f would exceed today's remaining budget under the per-tenant daily cap $%.4f (RESEARCH_PANEL_MAX_DAILY_COST_USD) — no models were called", estimatedUSD, costGuard.MaxDailyUSD)), nil, nil
 		}
 
+		// Optional human confirmation (#933). Runs after the hard caps, so a call
+		// that is not allowed is never offered, and before any model is queried.
+		if costGuard.NeedsConfirmation(estimatedUSD) {
+			if res := confirmPanelCost(ctx, req, deps.MRTRSigner, estimatedUSD, question, panel); res != nil {
+				return res, nil, nil
+			}
+		}
+
 		timeoutSecs := input.TimeoutSecs
 		if timeoutSecs <= 0 {
 			timeoutSecs = researchPanelDefaultTOs
