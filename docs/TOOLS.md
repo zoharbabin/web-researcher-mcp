@@ -18,6 +18,19 @@ Each tool follows the pattern in `internal/tools/registry.go`: a typed input str
 
 ---
 
+## Progress Notifications
+
+`search_and_scrape` and `research_panel` send MCP `notifications/progress` when the client puts a `progressToken` in the request `_meta`. Without a token nothing is sent.
+
+| Tool | Steps (progress counts up to `total`) |
+|---|---|
+| `search_and_scrape` | 1 for the search, then 1 per page in the first scrape wave. Refill pages after a failure add no steps |
+| `research_panel` | 1 per panel member as it finishes (success or failure) |
+
+Progress strictly increases, never passes `total`, and stops when the result is sent. Over HTTP the notifications arrive on the response stream of the same request. Cancelling or dropping a request cancels its in-flight fetches and frees their scrape slots. Canonical implementation: `internal/tools/progress.go`.
+
+---
+
 ## Large-Payload Linking (resource_link)
 
 The heaviest tools — `scrape_page` (`mode: raw`), `search_and_scrape`, and `research_export` — can return tens to hundreds of KB. When a result is **at or above the link threshold**, the tool returns an MCP `resource_link` (2025-06-18 content type) instead of inlining the full body: a small inline summary (`{resource, bytes, mimeType, artifactSummary, expiresAt, linked:true}`) plus a `resource_link` the client fetches on demand. Below the threshold, results inline exactly as before (no behavior change).

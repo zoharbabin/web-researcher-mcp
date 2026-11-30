@@ -76,6 +76,13 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 			return errResult, nil, nil
 		}
 
+		// Progress: one step for the search plus one per page in the first
+		// scrape wave. Silent unless the client sent a progressToken. Refill
+		// pages after a failure add no steps.
+		prog := newProgress(ctx, req, numResults+1)
+		defer prog.Close()
+		ctx = withProgress(ctx, prog)
+
 		// Brave LLM Context fast-path (#257): when the resolved provider implements
 		// ContextSearcher, attempt server-side context assembly first. A single API
 		// call replaces N page scrapes and returns provenance-rich snippets.
@@ -167,6 +174,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 			auditToolCallQuery(ctx, deps, "search_and_scrape", time.Since(start), err, errCode, input.Query, nil)
 			return upstreamErrorResponse("search", err), nil, nil
 		}
+		prog.Step(fmt.Sprintf("search returned %d results", len(searchResults)))
 		// Routing decision describes the discovery search only (the scrape stage
 		// fetches user/result URLs directly, not through the Router).
 		rt := routingMeta(trace.Decision(), time.Since(start), false)
@@ -440,6 +448,7 @@ func parallelScrape(ctx context.Context, deps Dependencies, searchResults []sear
 		go func(idx int, sr search.SearchResult) {
 			defer wg.Done()
 			results[idx] = scrapeOne(ctx, deps, sr, maxLen)
+			progressFrom(ctx).Step("read " + sr.URL)
 		}(i, sr)
 	}
 	wg.Wait()
