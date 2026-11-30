@@ -55,10 +55,11 @@ type httpReply struct {
 	Header http.Header
 }
 
-// post2026 sends one 2026-07-28 request. params gets the _meta block merged in
-// (unless it already has one). hdr overrides or adds headers; a nil value in
-// hdr is not supported, pass "" to send an empty header.
-func (h *httpHarness) post2026(method, name string, params map[string]any, hdr map[string]string) (httpReply, jsonRPCResponse) {
+// post2026Raw sends one 2026-07-28 request and returns the HTTP status, headers
+// and raw body without decoding it, so error replies that are not JSON-RPC
+// (a 401 or 403 from the transport) can be inspected. params gets the _meta
+// block merged in unless it already has one. hdr overrides or adds headers.
+func (h *httpHarness) post2026Raw(method, name string, params map[string]any, hdr map[string]string) (httpReply, []byte) {
 	h.t.Helper()
 	if params == nil {
 		params = map[string]any{}
@@ -82,9 +83,18 @@ func (h *httpHarness) post2026(method, name string, params map[string]any, hdr m
 	if err != nil {
 		h.t.Fatalf("read body: %v", err)
 	}
-	// parseRPCBody consumes a Response, so hand it a rewound copy.
-	resp.Body = io.NopCloser(bytes.NewReader(raw))
-	reply := httpReply{Status: resp.StatusCode, Header: resp.Header}
+	return httpReply{Status: resp.StatusCode, Header: resp.Header}, raw
+}
+
+// post2026 is post2026Raw plus decoding of the JSON-RPC reply (SSE or JSON).
+func (h *httpHarness) post2026(method, name string, params map[string]any, hdr map[string]string) (httpReply, jsonRPCResponse) {
+	h.t.Helper()
+	reply, raw := h.post2026Raw(method, name, params, hdr)
+	resp := &http.Response{
+		StatusCode: reply.Status,
+		Header:     reply.Header,
+		Body:       io.NopCloser(bytes.NewReader(raw)),
+	}
 	return reply, parseRPCBody(h.t, resp)
 }
 

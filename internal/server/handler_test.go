@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -213,5 +214,82 @@ func TestMCPEndpointRejectsReboundHost(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Errorf("rebound Host on loopback: status %d, want 403", resp.StatusCode)
+	}
+}
+
+func getPath(t *testing.T, ts *httptest.Server, path string) reply {
+	t.Helper()
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	return reply{Status: resp.StatusCode, Header: resp.Header, Body: string(body)}
+}
+
+func oauthHandler(t *testing.T) *httptest.Server {
+	t.Helper()
+	return newRealHandler(t, func(c *HTTPConfig) {
+		c.Auth = auth.NewMiddleware(config.OAuthConfig{
+			IssuerURL: "https://issuer.invalid",
+			Audience:  "https://mcp.example/mcp",
+		})
+	})
+}
+
+// With OAuth on, clients can discover the authorization server without a token.
+func TestProtectedResourceMetadataIsPublic(t *testing.T) {
+	t.Parallel()
+	ts := oauthHandler(t)
+	for _, path := range []string{"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"} {
+		got := getPath(t, ts, path)
+		if got.Status != http.StatusOK {
+			t.Errorf("GET %s: status %d, want 200 without a token", path, got.Status)
+			continue
+		}
+		var doc struct {
+			Resource string   `json:"resource"`
+			Servers  []string `json:"authorization_servers"`
+		}
+		if err := json.Unmarshal([]byte(got.Body), &doc); err != nil {
+			t.Fatalf("GET %s: not JSON: %v", path, err)
+		}
+		if doc.Resource != "https://mcp.example/mcp" || len(doc.Servers) != 1 || doc.Servers[0] != "https://issuer.invalid" {
+			t.Errorf("GET %s: document = %+v", path, doc)
+		}
+	}
+}
+
+// 401 from the real handler points clients at the metadata document.
+func TestUnauthorizedMCPRequestCarriesChallenge(t *testing.T) {
+	t.Parallel()
+	ts := oauthHandler(t)
+	got := postMCP(t, ts, "/mcp", nil)
+	if got.Status != http.StatusUnauthorized {
+		t.Fatalf("status = %d, want 401", got.Status)
+	}
+	want := `resource_metadata="https://mcp.example/.well-known/oauth-protected-resource/mcp"`
+	if h := got.Header.Get("WWW-Authenticate"); !strings.Contains(h, want) {
+		t.Errorf("WWW-Authenticate = %q, want it to contain %s", h, want)
+	}
+}
+
+// We are a resource server. The old stub that pretended to be authorization
+// server metadata is gone, in both modes, and no metadata is published at all
+// when OAuth is off.
+func TestNoFakeAuthorizationServerMetadata(t *testing.T) {
+	t.Parallel()
+	for name, ts := range map[string]*httptest.Server{"oauth on": oauthHandler(t), "oauth off": newRealHandler(t, nil)} {
+		if got := getPath(t, ts, "/.well-known/oauth-authorization-server"); got.Status != http.StatusNotFound {
+			t.Errorf("%s: /.well-known/oauth-authorization-server status %d, want 404", name, got.Status)
+		}
+	}
+	if got := getPath(t, newRealHandler(t, nil), "/.well-known/oauth-protected-resource"); got.Status != http.StatusNotFound {
+		t.Errorf("oauth off: protected resource metadata status %d, want 404", got.Status)
 	}
 }

@@ -109,10 +109,16 @@ Client → [Authorization: Bearer <token>] → MCP Server
 **Token Requirements:**
 - Algorithm: **RS256 only** — any other `alg` (including `none`, `HS256`, `ES256`) is rejected, defeating algorithm-confusion attacks. JWKS keys advertising a non-RS256 `alg` are skipped.
 - Required claim: `exp` (missing `exp` is rejected; expired tokens rejected)
-- `iss` must match `OAUTH_ISSUER_URL`; `aud` must contain `OAUTH_AUDIENCE`
+- `iss` must match `OAUTH_ISSUER_URL`; `aud` must contain `OAUTH_AUDIENCE` (the server refuses to start with an issuer and no audience)
 - `nbf` and `iat` are honored when present (±60s clock-skew tolerance)
 - `jti` is checked against the revocation set when present
 - `sub`, `tenant_id`, `session_id` are optional; absent `sub` maps to `anonymous`, absent `tenant_id` maps to `default`
+
+**Challenges and discovery (MCP authorization spec):**
+- `GET /.well-known/oauth-protected-resource` (and `…/mcp`) publishes the RFC 9728 metadata: `resource`, `authorization_servers` (our issuer), `scopes_supported` (from `REQUIRED_SCOPES`), `bearer_methods_supported: ["header"]`. Public by design. There is no authorization server metadata endpoint, because this server never issues tokens.
+- `401` carries `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope` when `REQUIRED_SCOPES` is set, plus `error="invalid_token"` when a token was sent and failed). The body is a generic `Unauthorized`; the reason goes to the audit log, never to the caller.
+- With `ENFORCE_SCOPES=true`, a `tools/call` request that names its tool in `Mcp-Name` and lacks the scope gets `403` with `error="insufficient_scope"` and the scopes to request. The transport rejects a header that differs from the body, so the header cannot be used to skip the check. The in-process tools/call gate remains the backstop for clients that send no headers.
+- Token passthrough is forbidden by the spec. `TestInboundTokenNeverReachesUpstreamCode` fails the build if any code outside `internal/auth` reads the inbound credential.
 
 **Why RS256, not HMAC (HS256):**
 

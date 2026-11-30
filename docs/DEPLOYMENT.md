@@ -129,7 +129,7 @@ When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively 
 - `GET /health/ready` — Readiness probe. When multi-provider routing is configured, returns `503` (with the health snapshot JSON) **only when every provider's circuit breaker is open** — the pod cannot serve any query and should be pulled from the load balancer; `200` otherwise (`healthy` or `degraded`, since fallback providers still serve). With no routing (single-provider / zero-config), it is a static `200 ready` — there is no breaker ladder to gate on and the process is ready by construction.
 - `GET /metrics` — Prometheus metrics
 - `GET /dashboard` — read-only operator dashboard (HTML); its data endpoint `GET /dashboard/data` is admin-gated. Both are registered only when `ADMIN_API_KEY` is set. See [Operator Dashboard](#operator-dashboard-http-mode)
-- `GET /.well-known/oauth-authorization-server` — OAuth metadata
+- `GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` — OAuth protected resource metadata (RFC 9728): the authorization server clients must use. Public, served only when `OAUTH_ISSUER_URL` is set. This server is a resource server; it does not issue tokens
 
 ### Transport Mode Differences
 
@@ -190,7 +190,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
 }
 ```
 
-When OAuth is enabled (`OAUTH_ISSUER_URL` set), the client must present a valid Bearer token on each request. When OAuth is not configured, the endpoint is open to any request — restrict access via firewall or reverse-proxy auth if needed.
+When OAuth is enabled (`OAUTH_ISSUER_URL` set), the client must present a valid Bearer token on each request. A missing or bad token gets `401` with `WWW-Authenticate: Bearer resource_metadata="…"` pointing at the metadata document, so spec-following clients can find the authorization server. With `ENFORCE_SCOPES=true`, a token that lacks the needed scope gets `403` with `error="insufficient_scope"` and the scopes to request (for clients that send the `Mcp-Name` header; older clients get the same denial as a tool error). When OAuth is not configured, the endpoint is open to any request — restrict access via firewall or reverse-proxy auth if needed.
 
 ---
 
@@ -481,7 +481,8 @@ When no explicit routing is configured for an operation, the `default` list is u
 |----------|-------------|---------|
 | `PORT` | HTTP listen port (enables HTTP mode) | — (STDIO only) |
 | `OAUTH_ISSUER_URL` | JWT issuer URL | — |
-| `OAUTH_AUDIENCE` | Expected JWT audience | — |
+| `OAUTH_AUDIENCE` | Expected JWT audience. **Required** when `OAUTH_ISSUER_URL` is set (startup fails otherwise). Use the canonical URL of this MCP server, for example `https://mcp.example.com/mcp` | — |
+| `OAUTH_RESOURCE_URL` | Canonical public URL of the MCP endpoint, published as `resource` in the protected resource metadata and used to build the `resource_metadata` URL in `WWW-Authenticate` challenges. Set it when `OAUTH_AUDIENCE` is not an `https` URL | `OAUTH_AUDIENCE` |
 | `ALLOWED_ORIGINS` | CORS origins (comma-separated). Browser-only; backend connectors and STDIO are unaffected | — (deny cross-origin by default; see `CORS_STRICT`) |
 | `CORS_STRICT` | When `true` (default), an empty `ALLOWED_ORIGINS` denies all cross-origin browser requests (fail-closed). When `false`, an empty `ALLOWED_ORIGINS` reflects any Origin (legacy permissive escape hatch). See [MIGRATION.md](MIGRATION.md) for the breaking change. | `true` |
 | `ENFORCE_SCOPES` | When `true`, a token that carries a `scope`/`scp` claim must include `tool:*`, `tool:<name>`, or the coarse `research` scope to invoke a tool. Tokens with no scope claim are still allowed (permissive; fail-closed only on present-but-insufficient scopes). | `false` |

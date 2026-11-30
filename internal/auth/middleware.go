@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
 	"strings"
@@ -127,22 +128,39 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
 			m.auditFailure(r, "missing_authorization_header")
-			http.Error(w, "missing authorization header", http.StatusUnauthorized)
+			m.reject(w, http.StatusUnauthorized, "", m.config.RequiredScopes)
 			return
 		}
 
 		token := strings.TrimPrefix(authHeader, "Bearer ")
 		if token == authHeader {
 			m.auditFailure(r, "invalid_authorization_scheme")
-			http.Error(w, "invalid authorization scheme", http.StatusUnauthorized)
+			m.reject(w, http.StatusUnauthorized, "", m.config.RequiredScopes)
 			return
 		}
 
 		claims, err := m.validateToken(token)
 		if err != nil {
 			m.auditFailure(r, "invalid_token")
-			http.Error(w, "invalid token: "+err.Error(), http.StatusUnauthorized)
+			slog.Debug("access token rejected", "reason", err.Error()) // never the token itself
+			m.reject(w, http.StatusUnauthorized, "invalid_token", m.config.RequiredScopes)
 			return
+		}
+
+		// Scope check at the HTTP layer so the client gets a 403 with an
+		// insufficient_scope challenge (spec). The tool name comes from the
+		// Mcp-Name header, which the transport rejects if it differs from the
+		// request body (HeaderMismatch), so it cannot be used to dodge the
+		// check. The tools/call gate in main.go stays as the backstop for
+		// clients that send no headers (2025-11-25 and older).
+		if r.Header.Get("Mcp-Method") == "tools/call" {
+			if name := r.Header.Get("Mcp-Name"); name != "" {
+				if needed := m.scopesNeeded(claims.Scopes, name); len(needed) > 0 {
+					m.auditFailure(r, "insufficient_scope")
+					m.reject(w, http.StatusForbidden, "insufficient_scope", needed)
+					return
+				}
+			}
 		}
 
 		ctx := r.Context()
@@ -697,36 +715,52 @@ func SourceIPFromContext(ctx context.Context) string {
 //     scope; AND every entry in REQUIRED_SCOPES (if configured) must be present.
 //     Otherwise reject.
 func (m *Middleware) EnforceScopes(scopes []string, toolName string) error {
+	missing, needTool := m.scopeShortfall(scopes, toolName)
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required scope %q", missing[0])
+	}
+	if needTool {
+		return fmt.Errorf("insufficient scope for tool %q: require one of tool:*, tool:%s, or research", toolName, toolName)
+	}
+	return nil
+}
+
+// scopeShortfall is the single implementation of the scope policy above. It
+// returns the REQUIRED_SCOPES entries the token lacks and whether the token has
+// no scope that covers the tool. Both are empty/false when the call is allowed.
+func (m *Middleware) scopeShortfall(scopes []string, toolName string) (missing []string, needTool bool) {
 	if !m.config.EnforceScopes {
-		return nil
+		return nil, false
 	}
 	if len(scopes) == 0 {
 		// Token carried no scope claim: permissive, backward-compatible.
-		return nil
+		return nil, false
 	}
 
 	have := make(map[string]struct{}, len(scopes))
 	for _, s := range scopes {
 		have[s] = struct{}{}
 	}
-
-	// Every explicitly required scope must be present.
 	for _, req := range m.config.RequiredScopes {
 		if _, ok := have[req]; !ok {
-			return fmt.Errorf("missing required scope %q", req)
+			missing = append(missing, req)
 		}
 	}
+	for _, ok := range []string{"tool:*", "tool:" + toolName, "research"} {
+		if _, has := have[ok]; has {
+			return missing, false
+		}
+	}
+	return missing, true
+}
 
-	// Per-tool authorization: wildcard, exact tool scope, or coarse "research".
-	if _, ok := have["tool:*"]; ok {
-		return nil
+// scopesNeeded lists the scopes to ask for in an insufficient_scope challenge:
+// every missing required scope, plus the coarse "research" scope when nothing
+// covers the tool. Empty means the call is allowed.
+func (m *Middleware) scopesNeeded(scopes []string, toolName string) []string {
+	missing, needTool := m.scopeShortfall(scopes, toolName)
+	if needTool {
+		missing = append(missing, "research")
 	}
-	if _, ok := have["tool:"+toolName]; ok {
-		return nil
-	}
-	if _, ok := have["research"]; ok {
-		return nil
-	}
-
-	return fmt.Errorf("insufficient scope for tool %q: require one of tool:*, tool:%s, or research", toolName, toolName)
+	return missing
 }
