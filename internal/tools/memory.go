@@ -26,7 +26,7 @@ type memorySaveInput struct {
 }
 
 type memoryRecallInput struct {
-	Topic string `json:"topic,omitempty" jsonschema:"Optional topic to filter recalled memories. Omit to recall the most recent across all topics."`
+	Topic string `json:"topic,omitempty" jsonschema:"Topic filter. Omit for the most recent across all topics."`
 	Limit int    `json:"limit,omitempty" jsonschema:"Max memories to return (default 20)."`
 }
 
@@ -36,7 +36,7 @@ type memoryRecallInput struct {
 func registerMemorySave(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "memory_save",
-		Description:  "Save a research finding to YOUR long-term memory so it can be recalled in future sessions (unlike sequential_search sessions, which expire after 4 hours). Opt-in and consent-gated: persists only if long-term memory is enabled and you have consented to the 'memory' purpose. Stored per-user, encrypted, retention-bounded, and erasable via the data-subject endpoint. Recall with memory_recall.",
+		Description:  "Save a research finding to YOUR long-term memory for future sessions (sequential_search sessions expire after 4 hours). Opt-in and consent-gated: needs long-term memory enabled and the 'memory' purpose consent. Stored per user, encrypted, retention-bounded, erasable via the data-subject endpoint. Recall with memory_recall.",
 		Annotations:  writeAnnotations(false),
 		OutputSchema: memorySaveOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input memorySaveInput) (*mcp.CallToolResult, any, error) {
@@ -77,7 +77,7 @@ func registerMemorySave(srv *mcp.Server, deps Dependencies) {
 func registerMemoryRecall(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "memory_recall",
-		Description:  "Recall findings YOU previously saved with memory_save, across sessions (optionally filtered by topic). Opt-in and consent-gated: returns data only if long-term memory is enabled and you have consented to the 'memory' purpose. Shows only your own memories — never another user's. Use sequential_search for within-session research tracking.",
+		Description:  "Recall findings YOU saved with memory_save, across sessions (optionally by topic). Opt-in and consent-gated: needs long-term memory enabled and the 'memory' purpose consent. Only your own memories. Use sequential_search for within-session tracking.",
 		Annotations:  readOnlyAnnotations(true, false),
 		OutputSchema: memoryRecallOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input memoryRecallInput) (*mcp.CallToolResult, any, error) {

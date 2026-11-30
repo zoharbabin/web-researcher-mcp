@@ -15,13 +15,13 @@ import (
 )
 
 type siteLoginInput struct {
-	URL            string `json:"url" jsonschema:"A page (http or https) on the site you want scrape_page to read while signed in, such as its login page or home page. Use the site itself, not a third-party sign-in page: the login is saved for this URL's site only.,required"`
-	UseLoginWindow bool   `json:"use_login_window,omitempty" jsonschema:"Opens a separate visible browser window where you sign in by hand, then close the window. The sign-in is saved in a private browser profile that scrape_page reuses. Use it for LinkedIn and other sites that reject copied cookies, if you do not use Chrome, Edge or Brave, or cannot turn on remote debugging. Always used over HTTP. Default false: read the existing signed-in session from your own browser (STDIO only)."`
-	Replace        bool   `json:"replace,omitempty" jsonschema:"Set true to sign in again when a valid saved login for the site already exists (for example when scrape_page returns loginRequired=true). Default false: site_login returns already_signed_in with the expiry and saves nothing."`
+	URL            string `json:"url" jsonschema:"A page on the site scrape_page should read signed in (login or home page), not a third-party sign-in page. The login is saved for this URL's site only.,required"`
+	UseLoginWindow bool   `json:"use_login_window,omitempty" jsonschema:"Open a visible browser window to sign in by hand, then close it; saved as a private browser profile scrape_page reuses. Use for LinkedIn and sites that reject copied cookies, or without Chrome/Edge/Brave remote debugging. Always used over HTTP. Default false: read the session from your own browser (STDIO only)."`
+	Replace        bool   `json:"replace,omitempty" jsonschema:"true signs in again when a valid saved login exists (e.g. scrape_page returned loginRequired=true). Default false: already_signed_in, nothing saved."`
 }
 
 type siteLogoutInput struct {
-	Domain string `json:"domain" jsonschema:"The site to forget: a hostname (e.g. example.com) or a URL on it. Removes the saved login for that site's registrable domain.,required"`
+	Domain string `json:"domain" jsonschema:"Site to forget: hostname (e.g. example.com) or a URL on it. Removes the login for its registrable domain.,required"`
 }
 
 // vaultSubject returns the caller's vault subject, or false when the request has
@@ -118,17 +118,8 @@ func recordSiteSession(deps Dependencies, event, kind, status string) {
 // encrypted, for scrape_page. Consent-gated on the session_capture purpose.
 func registerSiteLogin(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
-		Name: "site_login",
-		Description: "Create or renew a saved login so scrape_page can read pages that need one. Call it when scrape_page returns loginRequired=true, or when the user asks to sign in or sign in again. If a valid login is already saved it returns already_signed_in with the expiry and saves nothing; add replace=true to sign in again. To read a signed-in page (LinkedIn, etc.), call scrape_page on the page URL first: a login saved earlier, even in a past session, is applied automatically. " +
-			"Which way, by site. Cookie mode (the default) is tested on Facebook, X, Instagram and YouTube. The Wall Street Journal also works in cookie mode, but its bot detection blocks the login window (blocked_by_site). The login window (use_login_window=true) is tested on LinkedIn. For any other site, start with cookie mode. When scrape_page still returns loginRequired=true after that, or your browser is not reachable, call site_login again with use_login_window=true and replace=true. Pass a page on the site you want to read (https://www.youtube.com/, not accounts.google.com): the login is saved for that page's site only. " +
-			"Two ways. Default (STDIO only), best for most sites such as Facebook, X, Instagram and YouTube: reads the site's cookies from your own running, already signed-in Chrome, Edge or Brave. Turn on remote debugging once (chrome://inspect/#remote-debugging), call this tool, and click Allow. It reads only that one site's cookies, disconnects, and never closes your browser. " +
-			"With use_login_window=true (always used over HTTP, where the window opens on the machine running the server): a separate visible browser opens on the URL; you sign in by hand (including 2FA or CAPTCHA) and close the window. The sign-in is saved as an encrypted private browser profile that scrape_page reopens headless. Use this for LinkedIn and other sites that reject copied cookies. " +
-			"If the browser is not reachable or you are not signed in there, the result is a status (browser_unavailable or not_signed_in) with the steps to fix it; no window is opened. If the site blocks the login window as automated, the result is blocked_by_site: use cookie mode instead. If the site did not keep the sign-in (for example you did not tick 'remember me'), the result is profile_not_saved and nothing is stored. " +
-			"The result's kind says what was saved (cookies or profile) and source says which path was used (browser or login_window). A new login replaces an older one for the same site. Only cookies and the browser profile are saved, never your password. Everything is stored encrypted, scoped to that site's registrable domain, " +
-			"used only for that site by scrape_page, expires on a short default TTL, and can be removed any time with site_logout or the data-subject erasure endpoint. " +
-			"Blocks until the cookies are read, you close the login window, or the capture timeout passes (then nothing is saved). " +
-			"Opt-in and consent-gated: requires the 'session_capture' consent purpose, which is never granted by default (the operator must opt in explicitly). " +
-			"Use only on accounts and sites whose terms of service allow automated access on your behalf; you are responsible for that. Some sites, such as LinkedIn, forbid it.",
+		Name:         "site_login",
+		Description:  "Create or renew a saved login so scrape_page can read pages that need one. Call it when scrape_page returns loginRequired=true or the user asks to sign in. If a valid login exists it returns already_signed_in (with expiry) and saves nothing; replace=true signs in again. To read a signed-in page, call scrape_page on its URL first: a saved login, even from an earlier session, is applied automatically. Pass a page on the site to read (https://www.youtube.com/, not accounts.google.com); the login is saved for that site only. Cookie mode (default, STDIO only; tested on Facebook, X, Instagram, YouTube, WSJ) reads that site's cookies from your own signed-in Chrome, Edge or Brave: turn on remote debugging once (chrome://inspect/#remote-debugging), then click Allow. Login window (use_login_window=true; always used over HTTP; tested on LinkedIn; WSJ bot detection blocks it): a visible browser opens, you sign in by hand and close it; saved as an encrypted private browser profile scrape_page reopens headless. For other sites start with cookie mode; if scrape_page still returns loginRequired=true, retry with use_login_window=true and replace=true. Results: status browser_unavailable or not_signed_in (steps to fix, no window opens), blocked_by_site (use cookie mode), profile_not_saved (site did not keep the sign-in, e.g. no 'remember me'; nothing stored); kind says what was saved (cookies or profile), source the path. Only cookies and the profile are saved, never your password: stored encrypted, scoped to the site's registrable domain, used only by scrape_page for it, short default TTL, removable with site_logout or the data-subject erasure endpoint. Blocks until cookies are read, you close the window, or the capture timeout passes. Opt-in and consent-gated: needs the 'session_capture' consent purpose, never granted by default. Use only on sites whose terms of service allow automated access on your behalf; you are responsible. Some sites, such as LinkedIn, forbid it.",
 		Annotations:  writeAnnotations(false),
 		OutputSchema: siteLoginOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input siteLoginInput) (*mcp.CallToolResult, any, error) {
@@ -306,7 +297,7 @@ func savedProfileDomains(ctx context.Context, deps Dependencies) string {
 func registerSiteLogout(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "site_logout",
-		Description:  "Forget the saved login for a site (saved earlier with site_login): deletes the stored cookies and the saved browser profile for that site's registrable domain. Idempotent: reports removed=false when nothing was saved. removedCookies and removedProfile say which were deleted. Scrapes made with a saved login are never cached, so there is no cached page content to clear. Needs no consent.",
+		Description:  "Forget the saved login for a site (from site_login): deletes the stored cookies and saved browser profile for that site's registrable domain. Idempotent: removed=false when nothing was saved; removedCookies and removedProfile say what was deleted. Logged-in scrapes are never cached, so no page content needs clearing. Needs no consent.",
 		Annotations:  writeAnnotations(true),
 		OutputSchema: siteLogoutOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input siteLogoutInput) (*mcp.CallToolResult, any, error) {

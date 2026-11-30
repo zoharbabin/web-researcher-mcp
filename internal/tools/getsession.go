@@ -21,7 +21,7 @@ type getSessionInput struct {
 func registerGetSession(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "get_research_session",
-		Description:  "Recover a sequential_search research session after context loss. Returns the session summary, a one-liner step index covering every step, and the last 3 steps in full detail (the `lastSteps` sliding window). This overview's `responseMode` is always \"summary\" — it is not governed by any step-count threshold, unlike sequential_search's own `responseMode` field (auto: full for 8 or fewer steps). For full details of any earlier step, pass its stepId, which returns responseMode \"step\". A source's `foundInStep` is the 1-indexed step that surfaced it, omitted when the source was not tied to a numbered step (e.g. added via a web_search carrying only a sessionId) — there is no step 0. Sessions persist for 4 hours from last activity and survive server restarts.",
+		Description:  "Recover a sequential_search session after context loss: the summary, a one-line index of every step, and the last 3 steps in full (`lastSteps`). This overview's responseMode is always \"summary\", unlike sequential_search's own responseMode (auto: full for 8 or fewer steps). Pass a stepId for any earlier step in full (responseMode \"step\"). A source's foundInStep is the 1-indexed step that surfaced it, omitted when not tied to a step (e.g. added via web_search with only a sessionId); there is no step 0. Sessions persist 4 hours from last activity and survive restarts.",
 		Annotations:  readOnlyAnnotations(true, false),
 		OutputSchema: getSessionOutputSchema,
 	}, func(ctx context.Context, req *mcp.CallToolRequest, input getSessionInput) (*mcp.CallToolResult, any, error) {

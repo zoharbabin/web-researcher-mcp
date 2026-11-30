@@ -14,7 +14,7 @@ import (
 )
 
 type workspaceContributeInput struct {
-	WorkspaceID string   `json:"workspace_id" jsonschema:"The shared workspace to contribute to. You must be a member (membership is managed by your host app's admin).,required"`
+	WorkspaceID string   `json:"workspace_id" jsonschema:"Workspace to contribute to; you must be a member (managed by your host app).,required"`
 	Note        string   `json:"note" jsonschema:"The finding/conclusion to share into the workspace.,required"`
 	URL         string   `json:"url,omitempty" jsonschema:"Optional source URL."`
 	Tags        []string `json:"tags,omitempty" jsonschema:"Optional tags."`
@@ -37,7 +37,7 @@ func callerMember(ctx context.Context) workspace.Member {
 func registerWorkspaceContribute(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "workspace_contribute",
-		Description:  "Share a research finding into a shared team workspace (a COPY is stored with your attribution — never a live link to your private data). Opt-in and consent-gated: requires the 'workspace' purpose consent and workspace membership (managed by your host app). Read shared findings back with workspace_read. Use memory_save for your own private cross-session memory instead.",
+		Description:  "Share a research finding into a team workspace (a COPY with your attribution, never a live link to your private data). Opt-in and consent-gated: needs the 'workspace' purpose consent and membership (managed by your host app). Read back with workspace_read. Use memory_save for private cross-session memory.",
 		Annotations:  writeAnnotations(false),
 		OutputSchema: workspaceContributeOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input workspaceContributeInput) (*mcp.CallToolResult, any, error) {
@@ -79,7 +79,7 @@ func registerWorkspaceContribute(srv *mcp.Server, deps Dependencies) {
 func registerWorkspaceRead(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "workspace_read",
-		Description:  "Read the shared findings in a team workspace you belong to (contributed by members via workspace_contribute, each with attribution). Opt-in and consent-gated: requires 'workspace' consent and membership. Non-members receive nothing. Use web_search or search_and_scrape to gather new findings to contribute.",
+		Description:  "Read shared findings in a team workspace you belong to (from workspace_contribute, with attribution). Opt-in and consent-gated: needs 'workspace' consent and membership; non-members get nothing. Use web_search or search_and_scrape to gather new findings to contribute.",
 		Annotations:  readOnlyAnnotations(true, false),
 		OutputSchema: workspaceReadOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input workspaceReadInput) (*mcp.CallToolResult, any, error) {

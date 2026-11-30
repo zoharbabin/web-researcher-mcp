@@ -235,23 +235,23 @@ func searchResultsToMaps(results []search.SearchResult) []map[string]any {
 }
 
 type sequentialSearchInput struct {
-	SearchStep         string   `json:"searchStep" jsonschema:"Summary of what was researched or discovered in this step. Be descriptive to build a useful research trail.,required"`
-	StepNumber         int      `json:"stepNumber" jsonschema:"Current step number (start at 1 for a new session). Must increment sequentially.,required"`
-	NextStepNeeded     bool     `json:"nextStepNeeded" jsonschema:"Set true if more research steps will follow; false to mark the session complete.,required"`
+	SearchStep         string   `json:"searchStep" jsonschema:"What was researched or found in this step. Be descriptive.,required"`
+	StepNumber         int      `json:"stepNumber" jsonschema:"Step number (1 for a new session), incrementing.,required"`
+	NextStepNeeded     bool     `json:"nextStepNeeded" jsonschema:"true if more steps follow; false completes the session.,required"`
 	TotalStepsEstimate int      `json:"totalStepsEstimate,omitempty" jsonschema:"Your estimate of total steps needed. Update as scope becomes clearer."`
-	SessionID          string   `json:"sessionId,omitempty" jsonschema:"Session ID returned from the first call. Required for steps 2+. Omit to start a new session."`
+	SessionID          string   `json:"sessionId,omitempty" jsonschema:"Session ID from the first call; required for steps 2+. Omit to start a session."`
 	IsRevision         bool     `json:"isRevision,omitempty" jsonschema:"Set true if this step revises a previous step's findings."`
 	RevisesStep        int      `json:"revisesStep,omitempty" jsonschema:"The step number being revised (required if isRevision is true)."`
 	BranchFromStep     int      `json:"branchFromStep,omitempty" jsonschema:"Step number to branch from, for exploring alternative research directions."`
-	BranchID           string   `json:"branchId,omitempty" jsonschema:"Identifier for this research branch (e.g. 'technical-approach' vs 'business-angle')."`
-	KnowledgeGap       string   `json:"knowledgeGap,omitempty" jsonschema:"A specific gap or unanswered question identified during this step that needs further investigation."`
-	ResearchGoal       string   `json:"researchGoal,omitempty" jsonschema:"The question or goal driving this research. Set on step 1; ignored on later steps."`
+	BranchID           string   `json:"branchId,omitempty" jsonschema:"Branch identifier (e.g. 'technical-approach')."`
+	KnowledgeGap       string   `json:"knowledgeGap,omitempty" jsonschema:"A gap or open question from this step."`
+	ResearchGoal       string   `json:"researchGoal,omitempty" jsonschema:"Question or goal of the research. Set on step 1; ignored later."`
 	Reasoning          string   `json:"reasoning,omitempty" jsonschema:"Why you chose this search direction over alternatives."`
 	Confidence         string   `json:"confidence,omitempty" jsonschema:"Confidence in this step's findings."`
 	RejectedApproaches []string `json:"rejectedApproaches,omitempty" jsonschema:"Approaches considered but rejected, with brief reasons."`
-	SessionSummary     string   `json:"sessionSummary,omitempty" jsonschema:"Running summary of research so far. Update periodically for better session recovery."`
-	ResponseMode       string   `json:"responseMode,omitempty" jsonschema:"Force a response format. Default: auto (full for 8 or fewer steps, summary for more)."`
-	Depth              string   `json:"depth,omitempty" jsonschema:"Iteration assist level (standard = also analyze coverage of sources gathered so far and suggest refinement queries, you decide whether to act; thorough = also auto-run up to 3 suggested refinement searches and return their merged, provenance-tagged results). Default: quick (record the step and return). Never synthesizes an answer."`
+	SessionSummary     string   `json:"sessionSummary,omitempty" jsonschema:"Running summary; update periodically for recovery."`
+	ResponseMode       string   `json:"responseMode,omitempty" jsonschema:"Force a format. Default auto (full for 8 or fewer steps, else summary)."`
+	Depth              string   `json:"depth,omitempty" jsonschema:"quick (default) = record the step. standard = also analyze source coverage and suggest refinement queries (you decide). thorough = also auto-run up to 3 suggested searches and return merged, provenance-tagged results. Never synthesizes an answer."`
 }
 
 func registerSequentialSearch(srv *mcp.Server, deps Dependencies) {
@@ -261,7 +261,7 @@ func registerSequentialSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["depth"].Enum = sequentialDepthEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "sequential_search",
-		Description:  "Keep track of a multi-step research project. Use this alongside web_search or search_and_scrape to record what you've found at each step, note unanswered questions, and explore alternative angles (branching). Start a new session with stepNumber=1, then pass the returned sessionId for each follow-up step. Mark the session complete by setting nextStepNeeded=false. Sessions stay active for 4 hours between steps and persist across restarts. Use get_research_session to recover a session after context loss.",
+		Description:  "Track a multi-step research project: record what you found at each step, open questions and alternative angles (branching). Use it alongside web_search or search_and_scrape. Start with stepNumber=1, pass the returned sessionId on each follow-up step, and set nextStepNeeded=false to finish. Sessions last 4 hours between steps and survive restarts. Use get_research_session to recover after context loss.",
 		Annotations:  readOnlyAnnotations(false, false),
 		InputSchema:  inputSchema,
 		OutputSchema: sequentialSearchOutputSchema,
