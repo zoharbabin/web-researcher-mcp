@@ -482,6 +482,7 @@ When no explicit routing is configured for an operation, the `default` list is u
 | `PORT` | HTTP listen port (enables HTTP mode) | — (STDIO only) |
 | `OAUTH_ISSUER_URL` | JWT issuer URL | — |
 | `OAUTH_AUDIENCE` | Expected JWT audience. **Required** when `OAUTH_ISSUER_URL` is set (startup fails otherwise). Use the canonical URL of this MCP server, for example `https://mcp.example.com/mcp` | — |
+| `OAUTH_JWKS_URL` | Where to fetch signing keys. Empty: discover `jwks_uri` from the issuer metadata, then fall back to `<issuer>/.well-known/jwks.json`. Accepts RS256, PS256 and ES256 keys | — |
 | `OAUTH_RESOURCE_URL` | Canonical public URL of the MCP endpoint, published as `resource` in the protected resource metadata and used to build the `resource_metadata` URL in `WWW-Authenticate` challenges. Set it when `OAUTH_AUDIENCE` is not an `https` URL | `OAUTH_AUDIENCE` |
 | `ALLOWED_ORIGINS` | CORS origins (comma-separated). Browser-only; backend connectors and STDIO are unaffected | — (deny cross-origin by default; see `CORS_STRICT`) |
 | `CORS_STRICT` | When `true` (default), an empty `ALLOWED_ORIGINS` denies all cross-origin browser requests (fail-closed). When `false`, an empty `ALLOWED_ORIGINS` reflects any Origin (legacy permissive escape hatch). See [MIGRATION.md](MIGRATION.md) for the breaking change. | `true` |

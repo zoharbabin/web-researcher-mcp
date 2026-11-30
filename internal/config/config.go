@@ -241,7 +241,11 @@ type OAuthConfig struct {
 	// https://mcp.example.com/mcp). It is published as "resource" in the RFC 9728
 	// protected resource metadata and anchors the resource_metadata URL in
 	// WWW-Authenticate challenges. Empty falls back to Audience.
-	ResourceURL         string
+	ResourceURL string
+	// JWKSURL overrides where signing keys are fetched from. Empty means
+	// discover jwks_uri from the issuer metadata, then fall back to
+	// <issuer>/.well-known/jwks.json.
+	JWKSURL             string
 	JWKSRefreshInterval time.Duration // Default: 1 hour
 	EnforceScopes       bool
 	RequiredScopes      []string
@@ -637,6 +641,7 @@ func Load() (*Config, error) {
 			IssuerURL:           os.Getenv("OAUTH_ISSUER_URL"),
 			Audience:            os.Getenv("OAUTH_AUDIENCE"),
 			ResourceURL:         os.Getenv("OAUTH_RESOURCE_URL"),
+			JWKSURL:             os.Getenv("OAUTH_JWKS_URL"),
 			JWKSRefreshInterval: envDuration("JWKS_REFRESH_INTERVAL", 1*time.Hour),
 			EnforceScopes:       envBool("ENFORCE_SCOPES", false),
 			RequiredScopes:      splitCSV(os.Getenv("REQUIRED_SCOPES")),

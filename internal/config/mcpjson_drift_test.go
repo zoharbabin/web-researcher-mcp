@@ -54,6 +54,7 @@ var httpOnlyVars = map[string]bool{
 	"OAUTH_ISSUER_URL":           true,
 	"OAUTH_AUDIENCE":             true,
 	"OAUTH_RESOURCE_URL":         true,
+	"OAUTH_JWKS_URL":             true,
 	"ENFORCE_SCOPES":             true,
 	"REQUIRED_SCOPES":            true,
 	"CORS_STRICT":                true,

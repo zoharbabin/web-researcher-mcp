@@ -4,9 +4,16 @@ package e2e
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"strings"
@@ -159,5 +166,58 @@ func TestOAuth_AudienceRequiredAtStartup(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "OAUTH_AUDIENCE") {
 		t.Errorf("startup error does not name OAUTH_AUDIENCE:\n%s", stderr.String())
+	}
+}
+
+// An ES256 token whose keys live at a discovered jwks_uri (not the legacy
+// path) is accepted by the real binary.
+func TestOAuth_DiscoveredJWKSAndES256(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pad := func(n *big.Int) []byte {
+		out := make([]byte, 32)
+		b := n.Bytes()
+		copy(out[32-len(b):], b)
+		return out
+	}
+	b64 := base64.RawURLEncoding.EncodeToString
+
+	idp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Derive the base from the request so the handler never reads a variable
+		// the test writes after the server starts (a data race under -race).
+		base := "http://" + r.Host
+		switch r.URL.Path {
+		case "/.well-known/oauth-authorization-server":
+			_ = json.NewEncoder(w).Encode(map[string]any{"issuer": base, "jwks_uri": base + "/keys/current"})
+		case "/keys/current":
+			_ = json.NewEncoder(w).Encode(map[string]any{"keys": []map[string]any{{
+				"kty": "EC", "crv": "P-256", "use": "sig", "kid": "ec-1",
+				"x": b64(pad(key.X)), "y": b64(pad(key.Y)),
+			}}})
+		default:
+			http.NotFound(w, r) // the legacy /.well-known/jwks.json must not be needed
+		}
+	}))
+	t.Cleanup(idp.Close)
+	base := idp.URL
+
+	hj, _ := json.Marshal(map[string]any{"alg": "ES256", "typ": "JWT", "kid": "ec-1"})
+	pj, _ := json.Marshal(oauthClaims(base, ""))
+	in := b64(hj) + "." + b64(pj)
+	digest := sha256.Sum256([]byte(in))
+	r, s, err := ecdsa.Sign(rand.Reader, key, digest[:])
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := in + "." + b64(append(pad(r), pad(s)...))
+
+	h := newHTTPHarness(t,
+		"OAUTH_ISSUER_URL="+base, "OAUTH_AUDIENCE="+oauthAudience, "CACHE_ISOLATION=tenant")
+	h.bearer(token)
+	reply, rpc := h.post2026("tools/list", "", nil, nil)
+	if reply.Status != http.StatusOK {
+		t.Fatalf("ES256 token via discovered jwks_uri: status %d, error %s", reply.Status, rpc.Error)
 	}
 }
