@@ -482,3 +482,41 @@ func TestHTTP_MCPPathWithoutSlash(t *testing.T) {
 		t.Fatalf("POST /mcp: status %d (Location %q), want 200 with no redirect", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
+
+// TestHTTP_MCPOriginValidation: with the default CORS_STRICT=true, a request
+// carrying an unlisted Origin is refused with 403 on the MCP endpoint, a listed
+// Origin passes, and a request without Origin (non-browser client) passes.
+func TestHTTP_MCPOriginValidation(t *testing.T) {
+	h := newHTTPHarness(t, "ALLOWED_ORIGINS=https://app.example")
+	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	do := func(origin string) int {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.baseURL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", "server/discover")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for origin, want := range map[string]int{
+		"":                     http.StatusOK,
+		"https://app.example":  http.StatusOK,
+		"https://evil.example": http.StatusForbidden,
+		"null":                 http.StatusForbidden,
+	} {
+		if got := do(origin); got != want {
+			t.Errorf("Origin %q: status %d, want %d", origin, got, want)
+		}
+	}
+}

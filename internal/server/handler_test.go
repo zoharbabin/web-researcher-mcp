@@ -113,3 +113,100 @@ func TestMCPEndpointBothPathsRequireAuthWhenConfigured(t *testing.T) {
 		}
 	}
 }
+
+// The spec says an invalid Origin on the MCP endpoint MUST get 403. Requests
+// with no Origin (non-browser clients) must keep working.
+func TestMCPEndpointOriginValidation(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		allowed []string
+		strict  bool
+		origin  string // "" = header absent
+		want    int
+	}{
+		{"no origin, strict", nil, true, "", http.StatusOK},
+		{"unlisted origin, strict, empty list", nil, true, "https://evil.example", http.StatusForbidden},
+		{"unlisted origin, strict, other list", []string{"https://app.example"}, true, "https://evil.example", http.StatusForbidden},
+		{"listed origin", []string{"https://app.example"}, true, "https://app.example", http.StatusOK},
+		{"wildcard list", []string{"*"}, true, "https://anything.example", http.StatusOK},
+		{"opaque null origin, strict", nil, true, "null", http.StatusForbidden},
+		{"malformed origin", nil, true, "::not a url::", http.StatusForbidden},
+		{"legacy permissive mode allows any origin", nil, false, "https://evil.example", http.StatusOK},
+		{"legacy mode with a list still enforces it", []string{"https://app.example"}, false, "https://evil.example", http.StatusForbidden},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ts := newRealHandler(t, func(c *HTTPConfig) {
+				c.AllowedOrigins = tc.allowed
+				c.CORSStrict = tc.strict
+			})
+			var hdr map[string]string
+			if tc.origin != "" {
+				hdr = map[string]string{"Origin": tc.origin}
+			}
+			for _, path := range []string{"/mcp", "/mcp/"} {
+				if got := postMCP(t, ts, path, hdr); got.Status != tc.want {
+					t.Errorf("POST %s with Origin %q: status %d, want %d (%s)", path, tc.origin, got.Status, tc.want, got.Body)
+				}
+			}
+		})
+	}
+}
+
+// A browser calling its own origin sends Origin equal to the request Host.
+func TestMCPEndpointAllowsSameOrigin(t *testing.T) {
+	t.Parallel()
+	ts := newRealHandler(t, nil)
+	host := strings.TrimPrefix(ts.URL, "http://")
+	if got := postMCP(t, ts, "/mcp", map[string]string{"Origin": "http://" + host}); got.Status != http.StatusOK {
+		t.Errorf("same-origin request: status %d, want 200 (%s)", got.Status, got.Body)
+	}
+}
+
+// The Origin check applies to the MCP endpoint only. Health probes carry no
+// browser traffic and must stay reachable with any Origin.
+func TestOriginGuardDoesNotCoverHealth(t *testing.T) {
+	t.Parallel()
+	ts := newRealHandler(t, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/health/live", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Origin", "https://evil.example")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("GET /health/live with foreign Origin: status %d, want 200", resp.StatusCode)
+	}
+}
+
+// DNS rebinding: a request that arrives on a loopback address with a
+// non-localhost Host header must be refused. The SDK does this by default, so
+// this test pins that we never set DisableLocalhostProtection.
+func TestMCPEndpointRejectsReboundHost(t *testing.T) {
+	t.Parallel()
+	ts := newRealHandler(t, nil)
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodPost, ts.URL+"/mcp", bytes.NewBufferString(discoverBody))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Host = "rebind.evil.example"
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Errorf("rebound Host on loopback: status %d, want 403", resp.StatusCode)
+	}
+}

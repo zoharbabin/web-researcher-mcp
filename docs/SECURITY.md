@@ -451,6 +451,19 @@ CORS is a **browser-only** control; backend-to-backend connectors (hosted MCP co
 
 It never reflects the literal `*` together with credentials. The default is secure-by-default (fail-closed).
 
+### Origin validation on the MCP endpoint
+
+The MCP spec requires servers to validate `Origin`. On `/mcp` and `/mcp/` (`originGuard` in `internal/server/server.go`), a request whose `Origin` header is present and not allowed gets `403 Forbidden` before auth runs:
+
+| `Origin` | Result |
+|---|---|
+| Absent (non-browser clients) | Allowed |
+| Listed in `ALLOWED_ORIGINS`, or `*` listed | Allowed |
+| Same host as the request `Host` | Allowed |
+| Anything else, including `null` | 403 |
+
+With `CORS_STRICT=false` and an empty `ALLOWED_ORIGINS` (the legacy permissive mode), any `Origin` is allowed. That mode deviates from the spec. `/health/*`, `/metrics` and admin routes are not covered. The SDK's loopback `Host` check (DNS rebinding) stays on.
+
 ### Pre-Auth Per-IP Rate Limit
 
 `RATE_LIMIT_PER_IP` (default `0` = disabled) enforces a per-client-IP request ceiling as the **outermost** middleware, so an unauthenticated flood is shed before it reaches auth or the mux. When `TRUST_PROXY=true`, the client IP is read from the leftmost `X-Forwarded-For` entry (for use behind a trusted load balancer); otherwise `RemoteAddr` is used, preventing spoofed-IP bypass.

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -142,7 +143,7 @@ func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	// POST /mcp with a redirect, which some clients do not follow. The spec wants
 	// a single endpoint that accepts POST, so /mcp is canonical and /mcp/ stays
 	// for existing client configs.
-	mcpHandler := maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler)))
+	mcpHandler := originGuard(cfg.AllowedOrigins, cfg.CORSStrict, maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler))))
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
 
@@ -420,6 +421,43 @@ func securityHeaders(cfg securityHeadersConfig, next http.Handler) http.Handler 
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// originGuard rejects a request whose Origin header is present and not allowed
+// with 403 Forbidden, as the MCP Streamable HTTP spec requires on the endpoint.
+// It runs before auth and rate limiting.
+//
+//   - No Origin header: allowed. Non-browser clients do not send one.
+//   - Origin listed in allowedOrigins, or "*" listed: allowed.
+//   - Origin host equals the request Host (same-origin browser call): allowed.
+//   - Empty allowedOrigins with strict=false: allowed (the legacy permissive
+//     CORS_STRICT=false mode; documented in docs/MIGRATION.md).
+//   - Anything else, including the opaque "null" origin: 403.
+func originGuard(allowedOrigins []string, strict bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin == "" || originAllowed(origin, r.Host, allowedOrigins, strict) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+	})
+}
+
+func originAllowed(origin, host string, allowedOrigins []string, strict bool) bool {
+	for _, o := range allowedOrigins {
+		if o == "*" || o == origin {
+			return true
+		}
+	}
+	if len(allowedOrigins) == 0 && !strict {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
 }
 
 // corsMiddleware reflects an allowed Origin. With a non-empty allowedOrigins it
