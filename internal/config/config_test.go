@@ -1855,3 +1855,32 @@ func TestLoadPublicURL(t *testing.T) {
 		t.Errorf("PublicURL = %q", cfg.PublicURL)
 	}
 }
+
+func TestLoadMRTRSettings(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", "0.25")
+	t.Setenv("MRTR_STATE_KEY", "secret-state-key")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ResearchPanel.ConfirmAboveCostUSD != 0.25 {
+		t.Errorf("ConfirmAboveCostUSD = %v, want 0.25", cfg.ResearchPanel.ConfirmAboveCostUSD)
+	}
+	if cfg.MRTRStateKey != "secret-state-key" {
+		t.Errorf("MRTRStateKey not loaded")
+	}
+}
+
+func TestLoadMRTRDefaultsOff(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", "")
+	t.Setenv("MRTR_STATE_KEY", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ResearchPanel.ConfirmAboveCostUSD != 0 || cfg.MRTRStateKey != "" {
+		t.Errorf("defaults must be off: %v %q", cfg.ResearchPanel.ConfirmAboveCostUSD, cfg.MRTRStateKey)
+	}
+}

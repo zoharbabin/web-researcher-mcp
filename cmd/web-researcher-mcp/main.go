@@ -562,7 +562,7 @@ func main() {
 	// with every estimate at $0.
 	var panelCostGuard *tools.PanelCostGuard
 	rpc := cfg.ResearchPanel
-	if rpc.PriceTablePath != "" || rpc.MaxCallCostUSD > 0 || rpc.MaxDailyCostUSD > 0 || rpc.DryRun {
+	if rpc.PriceTablePath != "" || rpc.MaxCallCostUSD > 0 || rpc.MaxDailyCostUSD > 0 || rpc.ConfirmAboveCostUSD > 0 || rpc.DryRun {
 		guard, pcgErr := tools.NewPanelCostGuard(rpc, persistStore)
 		if pcgErr != nil {
 			logger.Error("research_panel cost tracking disabled: price table failed to load", "path", rpc.PriceTablePath, "err", pcgErr)
@@ -571,7 +571,13 @@ func main() {
 		}
 	}
 
+	mrtrSigner, randomKey := tools.NewStateSigner(cfg.MRTRStateKey)
+	if randomKey && cfg.Port > 0 && cfg.ResearchPanel.ConfirmAboveCostUSD > 0 {
+		logger.Warn("MRTR_STATE_KEY is not set: confirmation prompts use a per-process key, so a retry that reaches another pod fails. Set MRTR_STATE_KEY on multi-pod deployments")
+	}
+
 	toolDeps := tools.Dependencies{
+		MRTRSigner:                mrtrSigner,
 		Cache:                     cacheStore,
 		Search:                    searchProvider,
 		SearchProviders:           allProviders,
