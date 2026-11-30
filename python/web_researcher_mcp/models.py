@@ -2178,6 +2178,7 @@ class SearchAndScrapeResponse:
     combinedContent: Optional[str] = None
     components: list[SearchAndScrapeComponent] = field(default_factory=list)
     hints: dict[str, Any] = field(default_factory=dict)
+    loginHint: Optional[str] = None
     note: Optional[str] = None
     qualityDominanceWarning: Optional[str] = None
     query: Optional[str] = None
@@ -2198,6 +2199,7 @@ class SearchAndScrapeResponse:
             combinedContent=d.get('combinedContent'),
             components=[SearchAndScrapeComponent.from_dict(i) for i in (d.get('components') or [])],
             hints=dict(d.get('hints') or {}),
+            loginHint=d.get('loginHint'),
             note=d.get('note'),
             qualityDominanceWarning=d.get('qualityDominanceWarning'),
             query=d.get('query'),
@@ -2240,6 +2242,7 @@ class SearchAndScrapeSource:
     domainCategory: Optional[str] = None
     extractionQuality: Optional[str] = None
     keySentences: list[str] = field(default_factory=list)
+    paywallSuspected: Optional[bool] = None
     publishedAt: Optional[str] = None
     scores: dict[str, Any] = field(default_factory=dict)
     sourceType: Optional[str] = None
@@ -2260,6 +2263,7 @@ class SearchAndScrapeSource:
             domainCategory=d.get('domainCategory'),
             extractionQuality=d.get('extractionQuality'),
             keySentences=list(d.get('keySentences') or []),
+            paywallSuspected=d.get('paywallSuspected'),
             publishedAt=d.get('publishedAt'),
             scores=dict(d.get('scores') or {}),
             sourceType=d.get('sourceType'),

@@ -60,6 +60,20 @@ func siteLoginAvailable(deps Dependencies) bool {
 	return deps.CookieVault != nil && deps.CookieCapturer != nil
 }
 
+// loginWindowOnly reports whether site_login can only use the login window: the
+// capturer cannot attach to a local browser (HTTP mode). It is the check
+// site_login uses to force the window. Callers must have a capturer.
+func loginWindowOnly(deps Dependencies) bool {
+	return !deps.CookieCapturer.CanAttach()
+}
+
+// loginWindowOpens and loginWindowBlocked end the HTTP hints. Over HTTP the
+// window opens on the machine running the server and is the only path.
+const (
+	loginWindowOpens   = "A login window opens on the machine running the server: sign in there and close it, then retry. "
+	loginWindowBlocked = "If site_login returns blocked_by_site, this site cannot be signed in over HTTP."
+)
+
 // loginHintForKind returns the next step for an agent that hit a login wall, or
 // "" when site_login is not available (it registers only with a vault and a
 // capturer). authKind says which saved login was already used ("cookies",
@@ -70,6 +84,12 @@ func loginHintForKind(deps Dependencies, authKind, rawURL string) string {
 		return ""
 	}
 	site := savedLoginSite(rawURL)
+	if loginWindowOnly(deps) {
+		if authKind != "" {
+			return "The saved sign-in for " + site + " looks expired or was rejected. Call site_login with replace=true and the site's login URL to sign in again. " + loginWindowOpens + loginWindowBlocked
+		}
+		return "This page needs a login and none is saved for " + site + ". Call site_login with " + site + "'s login URL. " + loginWindowOpens + loginWindowBlocked
+	}
 	switch authKind {
 	case "profile":
 		return "The saved sign-in for " + site + " looks expired or was rejected. Call site_login with use_login_window=true, replace=true and the site's login URL to sign in again, then retry."
@@ -92,5 +112,8 @@ func paywallHintForKind(deps Dependencies, authKind, rawURL string) string {
 		return ""
 	}
 	site := savedLoginSite(rawURL)
+	if loginWindowOnly(deps) {
+		return "This looks like the free preview of a paywalled article, not the full text. If the user has a subscription to " + site + ", call site_login with " + site + "'s home page. " + loginWindowOpens + loginWindowBlocked
+	}
 	return "This looks like the free preview of a paywalled article, not the full text. If the user has a subscription to " + site + ", call site_login with " + site + "'s home page, then retry. The default reads their signed-in Chrome, Edge or Brave. Do not use use_login_window unless the default fails: some publishers block automated login windows."
 }
