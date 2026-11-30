@@ -431,6 +431,7 @@ var searchAndScrapeOutputSchema = map[string]any{
 		"note":                    map[string]any{"type": "string"},
 		"qualityDominanceWarning": map[string]any{"type": "string", "description": "A source scoring under 0.4 is over half the combined content; names its URL."},
 		"hints":                   map[string]any{"type": "object", "description": "Only when the search returned zero results."},
+		"loginHint":               map[string]any{"type": "string", "description": "Present when a source has paywallSuspected and site_login is available: call site_login for the first flagged site if the user has a subscription."},
 		"scrapeFailures": map[string]any{"type": "array", "description": "Failed or empty scrapes in search-rank order, including pages later replaced.", "items": map[string]any{
 			"type": "object",
 			"properties": map[string]any{
@@ -460,6 +461,7 @@ var searchAndScrapeOutputSchema = map[string]any{
 					"extractionQuality": map[string]any{"type": "string", "description": "complete or partial: pipeline tier exhaustion, not content volume."},
 					"wordCount":         map[string]any{"type": "integer", "description": "Words extracted. Below ~150 may be a paywall/bot-wall stub."},
 					"publishedAt":       map[string]any{"type": "string", "description": "RFC3339 publish time from the search result, when it had one."},
+					"paywallSuspected":  map[string]any{"type": "boolean", "description": "Short page (under ~400 words) that is likely a paywalled article's free preview (heuristic). Omitted when false."},
 				},
 			},
 		},

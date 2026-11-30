@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -418,12 +419,18 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 // scrapeCitation builds the citation for a scraped page. For an arXiv abs or
 // pdf URL, the page carries no reliable title or authors (a PDF has none), so
 // they come from the paper's record, found by its arXiv DOI, as in
-// paper_fulltext. lookupFailed is true when that record should have resolved
-// but did not. The caller then skips the cache write so a transient upstream
-// miss does not pin a bare citation for the cache lifetime.
+// paper_fulltext. Any other PDF with no author and no date takes the DOI
+// printed on its first page, when there is exactly one (#890). lookupFailed is
+// true when that record should have resolved but did not. The caller then skips
+// the cache write so a transient upstream miss does not pin a bare citation for
+// the cache lifetime.
 func scrapeCitation(ctx context.Context, deps Dependencies, pageURL string, result *scraper.ScrapeResult) (citation content.Citation, lookupFailed bool) {
 	title, author, date := result.Title, result.Author, result.PublishDate
-	if doi := arxivDOIFromURL(pageURL); doi != "" {
+	doi := arxivDOIFromURL(pageURL)
+	if doi == "" && result.ContentType == "pdf" && author == "" && date == "" {
+		doi = pdfFirstPageDOI(result.Content)
+	}
+	if doi != "" {
 		meta := lookupRecordByDOI(ctx, deps, doi)
 		if meta == nil {
 			lookupFailed = true
@@ -435,6 +442,28 @@ func scrapeCitation(ctx context.Context, deps Dependencies, pageURL string, resu
 		}
 	}
 	return content.ExtractCitation(pageURL, title, author, result.SiteName, date), lookupFailed
+}
+
+// pdfFirstPageDOI returns the one DOI printed on the first page of a PDF's
+// text, or "" when there are none or several distinct ones (a reference list
+// cannot say which DOI is the paper's own). The PDF text has no page markers, so
+// page 1 is the first detectScholarlyDOITopBytes, which holds one page of prose
+// and stops before the reference list of a short paper. Trailing punctuation is
+// trimmed and DOIs compare case-insensitively.
+func pdfFirstPageDOI(text string) string {
+	if strings.HasPrefix(text, "%PDF") {
+		return "" // raw mode returns the file bytes, not text
+	}
+	text = content.CutAt(text, detectScholarlyDOITopBytes)
+	found := ""
+	for _, m := range doiPattern.FindAllString(text, -1) {
+		d := strings.ToLower(strings.TrimRight(m, ".,;:)<>"))
+		if found != "" && d != found {
+			return ""
+		}
+		found = d
+	}
+	return found
 }
 
 // setScrapePage replaces the whole-page content in a full-mode envelope with

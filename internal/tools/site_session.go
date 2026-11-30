@@ -150,7 +150,7 @@ func registerSiteLogin(srv *mcp.Server, deps Dependencies) {
 		}
 
 		// Over HTTP there is no browser to attach to, so the window is the only path.
-		if input.UseLoginWindow || !deps.CookieCapturer.CanAttach() {
+		if input.UseLoginWindow || loginWindowOnly(deps) {
 			sum, err := deps.CookieCapturer.LoginWindow(ctx, subj, input.URL)
 			if err != nil {
 				return siteLoginFailure(ctx, deps, start, "profile", err), nil, nil

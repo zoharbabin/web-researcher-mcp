@@ -39,6 +39,7 @@ func TestLoginHintForNeedsSiteLogin(t *testing.T) {
 		t.Fatalf("no vault: hint = %q, want empty", got)
 	}
 	e := newVaultEnv(t)
+	e.deps.CookieCapturer.WithAttacher(failAttacher{})
 	d := e.deps
 	d.CookieCapturer = nil
 	if got := loginHintFor(d, false, "https://www.linkedin.com/feed/"); got != "" {
@@ -53,6 +54,35 @@ func TestLoginHintForNeedsSiteLogin(t *testing.T) {
 	}
 	if !strings.Contains(stale, "expired") || strings.Contains(missing, "expired") {
 		t.Errorf("stale and missing hints must differ: %q / %q", stale, missing)
+	}
+}
+
+// Over HTTP only the login window exists, so no hint may send the agent to
+// cookie mode or to a browser on the user's machine.
+func TestHintsDifferByTransport(t *testing.T) {
+	t.Parallel()
+	const u = "https://www.wsj.com/articles/a"
+	hints := map[string]func(Dependencies) string{
+		"login wall":      func(d Dependencies) string { return loginHintForKind(d, "", u) },
+		"paywall":         func(d Dependencies) string { return paywallHintForKind(d, "", u) },
+		"expired login":   func(d Dependencies) string { return loginHintForKind(d, "profile", u) },
+		"expired paywall": func(d Dependencies) string { return paywallHintForKind(d, "cookies", u) },
+	}
+	for name, hint := range hints {
+		stdio, httpDeps := newVaultEnv(t).deps, newVaultEnv(t).deps
+		stdio.CookieCapturer.WithAttacher(failAttacher{})
+		s, h := hint(stdio), hint(httpDeps)
+		if s == "" || h == "" || s == h {
+			t.Errorf("%s: STDIO and HTTP hints must be set and differ:\n stdio=%q\n http=%q", name, s, h)
+		}
+		for _, banned := range []string{"Chrome", "Edge", "Brave", "default"} {
+			if strings.Contains(h, banned) {
+				t.Errorf("%s: HTTP hint contains %q: %q", name, banned, h)
+			}
+		}
+		if !strings.Contains(h, "site_login") || !strings.Contains(h, "login window") || !strings.Contains(h, "blocked_by_site") {
+			t.Errorf("%s: HTTP hint must name site_login, the login window and blocked_by_site: %q", name, h)
+		}
 	}
 }
 

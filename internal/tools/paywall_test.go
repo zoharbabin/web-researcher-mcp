@@ -137,6 +137,7 @@ func TestPaywallHintForKind(t *testing.T) {
 		t.Fatalf("no vault: hint = %q, want empty", got)
 	}
 	e := newVaultEnv(t)
+	e.deps.CookieCapturer.WithAttacher(failAttacher{}) // STDIO: cookie mode exists
 	preview := paywallHintForKind(e.deps, "", "https://www.wsj.com/a")
 	for _, want := range []string{"free preview", "site_login", "wsj.com", "Do not use use_login_window"} {
 		if !strings.Contains(preview, want) {

@@ -1067,6 +1067,7 @@ func TestProfileAuditAndMetrics(t *testing.T) {
 
 func TestLoginHintForProfileNeedsWindow(t *testing.T) {
 	deps := setupTestDeps()
+	deps.CookieCapturer.WithAttacher(failAttacher{}) // STDIO: cookie mode exists
 	h := loginHintForKind(deps, "profile", "https://www.linkedin.com/feed/")
 	if !strings.Contains(h, "use_login_window=true") || !strings.Contains(h, "linkedin.com") {
 		t.Errorf("profile hint %q must name the login window and the site", h)

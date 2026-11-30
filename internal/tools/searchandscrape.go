@@ -268,6 +268,19 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 			output["sources"] = sources
 		}
 
+		// One hint for the batch, naming the first flagged site. Each flagged
+		// source carries its own paywallSuspected. These reads are anonymous, so
+		// the hint is the missing-login one.
+		for _, src := range sources {
+			if !src.PaywallSuspected {
+				continue
+			}
+			if hint := paywallHintForKind(deps, "", src.URL); hint != "" {
+				output["loginHint"] = hint
+			}
+			break
+		}
+
 		// Additive, content-only enrichments. Both derive purely from the
 		// already-computed quality scores (no extra pass, no model call, no user
 		// behavior). Recommendations are advisory and never re-rank `sources`;
@@ -404,6 +417,9 @@ type sourceOutput struct {
 	// non-partial source's shape unchanged.
 	ExtractionQuality string `json:"extractionQuality,omitempty"`
 	WordCount         int    `json:"wordCount,omitempty"`
+	// PaywallSuspected mirrors scrape_page: a short page that is probably the
+	// free preview of a paywalled article (content.PaywallSuspected).
+	PaywallSuspected bool `json:"paywallSuspected,omitempty"`
 	// PublishedAt (#356) mirrors the originating search.SearchResult's date
 	// signal — set only by providers whose response carried one.
 	PublishedAt string `json:"publishedAt,omitempty"`
@@ -590,6 +606,7 @@ func buildSourcesStructured(results []scrapeResult, query, claim string, filterB
 			WordCount:      r.wordCount,
 			PublishedAt:    r.publishedAt,
 		}
+		src.PaywallSuspected = content.PaywallSuspected(r.url, r.wordCount, r.structured.Signals())
 		if r.partial {
 			src.ExtractionQuality = "partial"
 		} else {
