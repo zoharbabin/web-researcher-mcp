@@ -195,8 +195,11 @@ func scrapeErrorToToolError(se *scraper.ScrapeError) ToolError {
 // silently drops ToolError.Provider for whichever provider was missed
 // (semanticscholar was the reported case; the rest were audited in the same
 // pass so this doesn't reoccur one entry at a time).
+//
+// "degoog:" comes first: a degoog error lists operator-installed engine ids
+// (which can be named "reddit" or "core"), and the first matching entry wins.
 var providerErrorPrefixes = []string{
-	"google:", "brave:", "serper:", "searxng:", "searchapi:", "lens:", "uspto:", "epo:", "openalex:", "crossref:", "ecosystems:",
+	"degoog:", "google:", "brave:", "serper:", "searxng:", "searchapi:", "lens:", "uspto:", "epo:", "openalex:", "crossref:", "ecosystems:",
 	"semanticscholar:", "scholarapi:", "pubmed:", "core:", "exa:", "duckduckgo:", "tavily:", "context:", "hackernews:", "reddit:", "bluesky:", "github:", "xquik:",
 	"courtlistener:", "edgar:", "fred:", "eurostat:", "oecd:", "worldbank:", "monarch:",
 	"clinicaltrials:", "unpaywall:", "wikidata:", "wayback:", "crt.sh:", "doi-handle:", "doi.org:",

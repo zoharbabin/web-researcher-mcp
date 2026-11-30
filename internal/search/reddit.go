@@ -94,9 +94,14 @@ func (p *RedditProvider) Web(ctx context.Context, params WebSearchParams) ([]Sea
 	if resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("reddit: rate limited: %w", circuit.ErrRateLimit)
 	}
-	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return nil, fmt.Errorf("reddit: HTTP %d: %s", resp.StatusCode, string(body))
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound, http.StatusForbidden:
+		// Reddit answers a blocked client with an Atom feed titled "Not Found".
+		// Say what happened, never the body: it is raw XML.
+		return nil, fmt.Errorf("reddit: the anonymous RSS feed is not available from this network (HTTP %d). Reddit blocks feeds for some servers. Use another provider", resp.StatusCode)
+	default:
+		return nil, fmt.Errorf("reddit: HTTP %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 5*1024*1024))

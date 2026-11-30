@@ -215,7 +215,7 @@ func (e *ExaProvider) doScholarly(ctx context.Context, params AcademicSearchPara
 		res := AcademicResult{
 			Title:    r.Title,
 			URL:      r.URL,
-			Abstract: truncateText(r.snippet(), 500),
+			Abstract: truncateText(cleanExcerpt(r.snippet()), maxAbstractRunes),
 			Source:   "exa",
 			Year:     publishYear(r.PublishedDate),
 		}

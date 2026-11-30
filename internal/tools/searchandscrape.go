@@ -17,7 +17,7 @@ import (
 
 type searchAndScrapeInput struct {
 	Query              string `json:"query" jsonschema:"The research question or topic to search and extract content for. Use natural language or keyword-rich queries.,required"`
-	NumResults         int    `json:"num_results,omitempty" jsonschema:"Number of top search results to scrape (1-10, default: 3). More sources = slower but more comprehensive."`
+	NumResults         int    `json:"num_results,omitempty" jsonschema:"Number of readable sources to deliver (1-10, default 3). The search asks for 3 extra results. A page that fails or has no text is replaced by the next result. More sources = slower but more comprehensive."`
 	IncludeSources     *bool  `json:"include_sources,omitempty" jsonschema:"Include per-source content and quality scores in response (default: true). Set false to reduce response size."`
 	Deduplicate        *bool  `json:"deduplicate,omitempty" jsonschema:"Remove duplicate paragraphs across sources (default: true). Disable only if exact repetition matters."`
 	MaxLengthPerSource int    `json:"max_length_per_source,omitempty" jsonschema:"Max content bytes extracted per source (default: 50000)."`
@@ -33,7 +33,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "search_and_scrape",
-		Description:  "Search the web and read the full content from the top results, all in one step. Combines content from multiple sources, removes duplicates, and scores each source for quality and relevance. Returns a status field (complete/partial/failed) and per-source quality scores. If some pages fail, scrapeFailures lists each with kind, retryable, and suggestedAction. When you need the text of several results, call search_and_scrape instead of web_search followed by many scrape_page calls. Use web_search if you only need links, or scrape_page to read one specific URL you already have.",
+		Description:  "Search the web and read the full content from the top results, all in one step. Combines content from multiple sources, removes duplicates, and scores each source for quality and relevance. Returns a status field (complete/partial/failed) and per-source quality scores. If some pages fail, scrapeFailures lists each with kind, retryable, and suggestedAction. A page that fails or has no text is replaced by the next search result (up to 3 extra), so status is complete when num_results readable sources came back. When you need the text of several results, call search_and_scrape instead of web_search followed by many scrape_page calls. Use web_search if you only need links, or scrape_page to read one specific URL you already have.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: searchAndScrapeOutputSchema,
@@ -156,7 +156,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 		traceCtx, trace := search.NewRoutingTrace(ctx)
 		searchResults, err := provider.Web(traceCtx, search.WebSearchParams{
 			Query:      input.Query,
-			NumResults: numResults,
+			NumResults: numResults + refillExtra,
 		})
 		if err != nil {
 			errCode := "upstream_error"
@@ -185,6 +185,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 					"urlsSearched":     0,
 					"urlsScraped":      0,
 					"urlsFailed":       0,
+					"urlsReplaced":     0,
 					"sparseSources":    0,
 					"processingTimeMs": int(time.Since(start).Milliseconds()),
 				},
@@ -203,16 +204,21 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 			return withRoutingMeta(structuredResult(jsonBytes), rt), nil, nil
 		}
 
-		results := parallelScrape(ctx, deps, searchResults, maxLenPerSource)
+		candidates := scrapeCandidates(searchResults, numResults+refillExtra)
+		results, replaced := scrapeWithRefill(ctx, deps, candidates, numResults, maxLenPerSource)
 		sources, combinedParts, scraped, sparseSources, structuredFailures := buildSourcesStructured(results, input.Query, input.Claim, filterByQuery)
 		combined, includedLens := assembleCombined(combinedParts, deduplicate, totalMaxLen)
 		dominanceWarning := lowQualityDominanceWarning(sources, includedLens, 0.4)
 
-		// Phase 1B: top-level status field
+		// #900: complete once num_results readable pages came back, even if some
+		// attempts failed and were replaced. A short search only needs every
+		// result it returned. filter_by_query drops do not count against it.
+		// candidates is non-empty here, so scraped == 0 means every attempt failed.
 		status := "complete"
-		if scraped == 0 && len(structuredFailures) > 0 {
+		switch {
+		case scraped == 0:
 			status = "failed"
-		} else if len(structuredFailures) > 0 {
+		case scraped < min(numResults, len(candidates)):
 			status = "partial"
 		}
 
@@ -227,6 +233,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 				"urlsSearched":     len(searchResults),
 				"urlsScraped":      scraped,
 				"urlsFailed":       len(structuredFailures),
+				"urlsReplaced":     replaced,
 				"sparseSources":    sparseSources,
 				"processingTimeMs": int(time.Since(start).Milliseconds()),
 			},
@@ -271,7 +278,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 
 		jsonBytes, _ := json.Marshal(output)
 		deps.Metrics.RecordToolCall("search_and_scrape", time.Since(start), nil, "", false)
-		auditToolCallQuery(ctx, deps, "search_and_scrape", time.Since(start), nil, "", input.Query, map[string]any{"urls_scraped": scraped, "routing": rt})
+		auditToolCallQuery(ctx, deps, "search_and_scrape", time.Since(start), nil, "", input.Query, map[string]any{"urls_scraped": scraped, "urls_replaced": replaced, "routing": rt})
 
 		if input.SessionID != "" {
 			trackSources(ctx, deps, input.SessionID, sourceOutputsToSources(sources))
@@ -289,6 +296,10 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 	})
 }
 
+// refillExtra is how many results past num_results search_and_scrape asks the
+// search for. They replace pages that fail or have no readable text (#900).
+const refillExtra = 3
+
 type scrapeResult struct {
 	url         string
 	title       string
@@ -298,7 +309,69 @@ type scrapeResult struct {
 	structured  *scraper.StructuredData
 	partial     bool
 	wordCount   int
-	err         error
+	// sparsityWarning is the pipeline's own note on thin content. For a PDF
+	// with no text layer it says so, and emptyPageError reuses it.
+	sparsityWarning string
+	err             error
+}
+
+// unreadable reports whether a scrape gave no usable text: it failed, or its
+// content was empty after cleanup.
+func (r scrapeResult) unreadable() bool { return r.err != nil || r.content == "" }
+
+// emptyPageError is the failure recorded for a page that scraped without an
+// error but had no text left. For a PDF it keeps the pipeline's diagnosis
+// (for example a scanned PDF with no text layer).
+func emptyPageError(r scrapeResult) error {
+	msg := "the page had no readable text after cleanup"
+	if r.cType == "pdf" && r.sparsityWarning != "" {
+		msg = r.sparsityWarning
+	}
+	return &scraper.ScrapeError{Kind: scraper.ErrContent, URL: r.url, Message: msg}
+}
+
+// scrapeCandidates returns the search results to try, in rank order, with
+// exact duplicate URLs dropped (first one kept) and at most limit entries.
+func scrapeCandidates(results []search.SearchResult, limit int) []search.SearchResult {
+	out := make([]search.SearchResult, 0, min(len(results), limit))
+	seen := make(map[string]bool, len(results))
+	for _, r := range results {
+		if len(out) == limit {
+			break
+		}
+		if seen[r.URL] {
+			continue
+		}
+		seen[r.URL] = true
+		out = append(out, r)
+	}
+	return out
+}
+
+// scrapeWithRefill scrapes the first n candidates in parallel. If some are
+// unreadable, it runs one refill wave, also in parallel, over every unused
+// candidate (see refillWave), and keeps the first readable ones in rank order
+// until the shortfall is covered. The wave tries the whole pool, not one page
+// per failure, because a refill page can fail too (a site that blocks scrapers
+// often ranks twice). Results after the last page kept are dropped, with their
+// failures, and pages still running at that point are cancelled. replaced
+// counts readable refills kept. Total attempts never exceed len(candidates).
+// The refill is skipped once ctx is done, since nobody is waiting for it.
+func scrapeWithRefill(ctx context.Context, deps Dependencies, candidates []search.SearchResult, n, maxLen int) (results []scrapeResult, replaced int) {
+	first := candidates[:min(n, len(candidates))]
+	results = parallelScrape(ctx, deps, first, maxLen)
+	failed := 0
+	for _, r := range results {
+		if r.unreadable() {
+			failed++
+		}
+	}
+	pool := candidates[len(first):]
+	if failed == 0 || len(pool) == 0 || ctx.Err() != nil {
+		return results, 0
+	}
+	kept, replaced := refillWave(ctx, deps, pool, failed, maxLen)
+	return append(results, kept...), replaced
 }
 
 type sourceOutput struct {
@@ -364,30 +437,91 @@ func parallelScrape(ctx context.Context, deps Dependencies, searchResults []sear
 
 	for i, sr := range searchResults {
 		wg.Add(1)
-		go func(idx int, url, title, publishedAt string) {
+		go func(idx int, sr search.SearchResult) {
 			defer wg.Done()
-			result, err := deps.Scraper.Scrape(ctx, url, maxLen)
-			if err != nil {
-				results[idx] = scrapeResult{url: url, title: title, publishedAt: publishedAt, err: err}
-				return
-			}
-			processedContent, _ := deps.Content.Process(result.Content, maxLen)
-			// Count the delivered content, not the pre-Process scrape (#822).
-			wordCount := content.WordCount(processedContent)
-			results[idx] = scrapeResult{
-				url:         url,
-				title:       title,
-				publishedAt: publishedAt,
-				content:     processedContent,
-				cType:       result.ContentType,
-				structured:  result.StructuredData,
-				partial:     result.Partial,
-				wordCount:   wordCount,
-			}
-		}(i, sr.URL, sr.Title, sr.PublishedAt)
+			results[idx] = scrapeOne(ctx, deps, sr, maxLen)
+		}(i, sr)
 	}
 	wg.Wait()
 	return results
+}
+
+// scrapeOne scrapes one search result and processes its content.
+func scrapeOne(ctx context.Context, deps Dependencies, sr search.SearchResult, maxLen int) scrapeResult {
+	result, err := deps.Scraper.Scrape(ctx, sr.URL, maxLen)
+	if err != nil {
+		return scrapeResult{url: sr.URL, title: sr.Title, publishedAt: sr.PublishedAt, err: err}
+	}
+	processedContent, _ := deps.Content.Process(result.Content, maxLen)
+	// Count the delivered content, not the pre-Process scrape (#822).
+	wordCount := content.WordCount(processedContent)
+	return scrapeResult{
+		url:         sr.URL,
+		title:       sr.Title,
+		publishedAt: sr.PublishedAt,
+		content:     processedContent,
+		cType:       result.ContentType,
+		structured:  result.StructuredData,
+		partial:     result.Partial,
+		wordCount:   wordCount,
+		// Set by stampSparsity on every pipeline result.
+		sparsityWarning: result.SparsityWarning,
+	}
+}
+
+// refillWave scrapes every page in pool at once and returns the results to
+// keep, in rank order: all of them up to and including the page that covers the
+// last of need gaps. As soon as the readable pages at the front of the pool
+// cover need, the pages still running are cancelled, so a slow page ranked
+// after the cover cannot hold the call up or use a scrape slot. If the pool
+// cannot cover need, every result comes back. replaced counts the readable
+// pages kept.
+func refillWave(ctx context.Context, deps Dependencies, pool []search.SearchResult, need, maxLen int) (kept []scrapeResult, replaced int) {
+	wctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	res := make([]scrapeResult, len(pool))
+	done := make([]bool, len(pool))
+	finished := make(chan int, len(pool))
+	for i, sr := range pool {
+		go func(i int, sr search.SearchResult) {
+			res[i] = scrapeOne(wctx, deps, sr, maxLen)
+			finished <- i
+		}(i, sr)
+	}
+
+	// cover returns how many leading results are final and hold need readable
+	// pages, or 0 when the finished prefix does not cover need yet.
+	cover := func() int {
+		readable := 0
+		for j := 0; j < len(pool) && done[j]; j++ {
+			if !res[j].unreadable() {
+				readable++
+			}
+			if readable == need {
+				return j + 1
+			}
+		}
+		return 0
+	}
+	keep := len(pool)
+	for range pool {
+		done[<-finished] = true
+		if n := cover(); n > 0 {
+			keep = n
+			break
+		}
+	}
+	// Reading res[:keep] is safe: each of those results was written before its
+	// index went through the channel. Cancelled pages write only to higher
+	// indices.
+	cancel()
+	for _, r := range res[:keep] {
+		if !r.unreadable() {
+			replaced++
+		}
+	}
+	return res[:keep], replaced
 }
 
 func buildSourcesStructured(results []scrapeResult, query, claim string, filterByQuery bool) ([]sourceOutput, []string, int, int, []FailureInfo) {
@@ -398,10 +532,14 @@ func buildSourcesStructured(results []scrapeResult, query, claim string, filterB
 	sparseSources := 0
 
 	for _, r := range results {
-		if r.err != nil || r.content == "" {
-			if r.err != nil {
-				failures = append(failures, failureFromScrapeError(r.url, r.err))
+		if r.unreadable() {
+			// #900: an empty page is a failure too, so the caller sees it and
+			// the refill can replace it.
+			err := r.err
+			if err == nil {
+				err = emptyPageError(r)
 			}
+			failures = append(failures, failureFromScrapeError(r.url, err))
 			continue
 		}
 		scraped++

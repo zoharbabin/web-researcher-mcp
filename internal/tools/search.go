@@ -426,13 +426,18 @@ func isRateLimitError(err error) bool {
 	if errors.Is(err, circuit.ErrRateLimit) || errors.Is(err, circuit.ErrCircuitOpen) {
 		return true
 	}
+	// A non-tripping error is typed by its provider, and its text can carry
+	// upstream names (degoog engine ids) that would match the strings below.
+	if errors.Is(err, circuit.ErrNonTripping) {
+		return false
+	}
 	// Legacy string fallback for any provider not yet wrapped.
 	s := err.Error()
 	return strings.Contains(s, "rate limited") || strings.Contains(s, "429") || strings.Contains(s, "quota")
 }
 
 func isAuthError(err error) bool {
-	if err == nil {
+	if err == nil || errors.Is(err, circuit.ErrNonTripping) {
 		return false
 	}
 	s := err.Error()
@@ -604,14 +609,26 @@ func resolveProvider(deps Dependencies, providerName string) (search.Provider, *
 	}
 
 	return nil, structuredError(
-		fmt.Sprintf("Search provider %q is not configured. Set its API key, or its opt-in flag if it has one. See .env.example.",
-			providerName),
+		fmt.Sprintf("Search provider %q is not configured. %s. See .env.example.",
+			providerName, providerSetupHint(providerName)),
 		ToolError{
 			Kind:            ErrKindConfig,
 			Retryable:       false,
 			SuggestedAction: ActionCheckAPIKey,
 			Provider:        providerName,
 		})
+}
+
+// providerSetupHint says what to set for a provider that is not configured.
+// Providers that point at your own server need a URL, not a key.
+func providerSetupHint(name string) string {
+	switch name {
+	case "degoog":
+		return "Set DEGOOG_URL to your degoog instance"
+	case "searxng":
+		return "Set SEARXNG_URL to your SearXNG instance"
+	}
+	return "Set its API key, or its opt-in flag if it has one"
 }
 
 // resolvePatentSearcher returns a PatentSearcher for a given provider name.

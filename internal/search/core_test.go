@@ -28,7 +28,7 @@ func TestCOREProvider_Scholarly_Basic(t *testing.T) {
 			t.Errorf("unexpected path: %s", r.URL.Path)
 		}
 		w.Write([]byte(`{"results":[
-			{"title":"Deep Learning for OA Discovery","abstract":"` + strings.Repeat("a", 600) + `","doi":"10.1234/abc","authors":[{"name":"Jane Doe"},{"name":"John Roe"}],"yearPublished":2024,"downloadUrl":"https://core.ac.uk/download/1.pdf"}
+			{"title":"Deep Learning for OA Discovery","abstract":"` + strings.Repeat("a", maxAbstractRunes+100) + `","doi":"10.1234/abc","authors":[{"name":"Jane Doe"},{"name":"John Roe"}],"yearPublished":2024,"downloadUrl":"https://core.ac.uk/download/1.pdf"}
 		]}`))
 	})
 
@@ -46,8 +46,8 @@ func TestCOREProvider_Scholarly_Basic(t *testing.T) {
 	if r.URL != "https://doi.org/10.1234/abc" {
 		t.Errorf("URL = %q, want DOI-derived URL", r.URL)
 	}
-	if len([]rune(r.Abstract)) > 503 { // 500 + "..."
-		t.Errorf("abstract not truncated: %d runes", len([]rune(r.Abstract)))
+	if len([]rune(r.Abstract)) != maxAbstractRunes+3 { // the cap + "..."
+		t.Errorf("abstract = %d runes, want %d (the cap + \"...\")", len([]rune(r.Abstract)), maxAbstractRunes+3)
 	}
 	if len(r.Authors) != 2 {
 		t.Errorf("Authors = %v, want 2", r.Authors)
@@ -122,7 +122,7 @@ func TestCOREProvider_Scholarly_FallbackURL(t *testing.T) {
 }
 
 func TestCOREProvider_Scholarly_AbstractFallback(t *testing.T) {
-	longText := strings.Repeat("full text body ", 60)
+	longText := strings.Repeat("full text body ", 150)
 	p := newCORETestProvider(t, "", func(w http.ResponseWriter, r *http.Request) {
 		w.Write([]byte(`{"results":[{"title":"Full Text Only","doi":"10.1/xyz","fullText":"` + longText + `"}]}`))
 	})
@@ -133,8 +133,8 @@ func TestCOREProvider_Scholarly_AbstractFallback(t *testing.T) {
 	if len(res) != 1 || res[0].Abstract == "" {
 		t.Fatalf("want abstract derived from fullText, got %+v", res)
 	}
-	if len([]rune(res[0].Abstract)) > 503 {
-		t.Errorf("fullText-derived abstract not truncated: %d runes", len([]rune(res[0].Abstract)))
+	if len([]rune(res[0].Abstract)) != maxAbstractRunes+3 {
+		t.Errorf("fullText-derived abstract = %d runes, want %d", len([]rune(res[0].Abstract)), maxAbstractRunes+3)
 	}
 }
 

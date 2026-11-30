@@ -49,7 +49,7 @@ Perform a web search and return structured result URLs with metadata. When the q
 | `exclude_terms` | string | no | — | Terms to exclude |
 | `country` | string | no | — | ISO 3166-1 alpha-2. Biases ranking toward that country; strength is provider-dependent (#641) — it does not guarantee every result originates there |
 | `lens` | string | no | — | Domain lens (overrides `site`/`sites`). See `lenses/` directory for available lenses. For engineering/API questions use `docs` (official references) or `programming` (docs, tutorials, Q&A) — `tech` is technology news and industry journalism, not engineering documentation |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik. Returns error listing available providers if unknown |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog. Returns error listing available providers if unknown |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | When you are checking a specific claim, set `claim`. Each result is evaluated against its title, snippet, and extra snippets and gains a `claimSignal`, so you can choose which pages to read (#66, #633). Evidence only — never a verdict |
 
@@ -90,7 +90,7 @@ type EngagementSignals struct {
 
 `sourceReputation` is a descriptive signal (same shape as `scrape_page`/`search_and_scrape`) indicating the host's known reliability tier (`high`, `low`, `mixed`) with a `basis` note. It is omitted for hosts not in the dataset — absence means unknown, not bad. When `claim` is set, every result carries a `claimSignal` holding the most claim-relevant sentence found across the result's title, snippet, and any extra snippets to help triage which links to read — it is the empty string (not absent) when nothing matched, so the field's shape is uniform across results and downstream null-checking stays simple (#235). A search snippet alone is often too short to literally contain a claim's distinguishing terms even when the result is on-topic; the title and Brave's `extraSnippets` frequently carry them instead, so all three are scored together (#633). For full-text claim evidence use `search_and_scrape` with `claim`. `claimSignal` is an English-keyword heuristic (#390): an empty string on non-English source text means the heuristic never matched, not that the source is confirmed unrelated — read the title/snippet yourself for non-English sources.
 
-`publishedAt` (#356) is **optional and provider-dependent**, populated only by providers whose web response carries a date signal (Google via pagemap metadata, Tavily, Exa, SearXNG, HackerNews, Reddit, Bluesky) and omitted (never guessed from snippet/title text) for providers that don't (Brave, Serper, DuckDuckGo, SearchAPI). When present it is normalized to RFC3339 UTC regardless of the provider's raw format.
+`publishedAt` (#356) is **optional and provider-dependent**, populated only by providers whose web response carries a date signal (Google via pagemap metadata, Tavily, Exa, SearXNG, HackerNews, Reddit, Bluesky, degoog) and omitted (never guessed by this server from snippet/title text) for providers that don't (Brave, Serper, DuckDuckGo, SearchAPI). degoog's value is date-only, and degoog may take it from a date at the start of an engine's snippet. When present it is normalized to RFC3339 UTC regardless of the provider's raw format.
 
 `engagement` (#281) is **optional and provider-dependent**, populated only by providers that natively surface engagement metrics: HackerNews (`points`, `commentCount`), Exa (`score`), and Bluesky (`likeCount`, `repostCount`, `replyCount`). Absence means the provider doesn't surface any signal — never treat a missing `engagement` as zero engagement.
 
@@ -518,13 +518,13 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 | Field | Type | Required | Default | Constraints |
 |-------|------|----------|---------|-------------|
 | `query` | string | yes | — | 1-500 chars |
-| `num_results` | int | no | 3 | 1-10 |
+| `num_results` | int | no | 3 | 1-10. Readable sources to deliver. Up to 3 extra search results replace pages that fail or have no text (#900) |
 | `include_sources` | bool | no | true | — |
 | `deduplicate` | bool | no | true | — |
 | `max_length_per_source` | int | no | 50000 | Bytes |
 | `total_max_length` | int | no | 300000 | Bytes |
 | `filter_by_query` | bool | no | false, except true when `claim` is set (#640) | — |
-| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik |
+| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | Optional claim to evaluate against each source; when set, each source gains `keySentences` + `claimSignal` (#66). Evidence only — never a verdict |
 
@@ -535,11 +535,11 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 ```go
 type SearchAndScrapeOutput struct {
     Query           string          `json:"query"`
-    Status          string          `json:"status"`           // "complete", "partial", or "failed"
+    Status          string          `json:"status"`           // "complete", "partial", or "failed". See Status and refill below
     Sources         []SourceResult  `json:"sources"`
     CombinedContent string          `json:"combinedContent"`
     Trust           string          `json:"trust"`            // "untrusted-external-content" — boundary marker for combinedContent + every source; treat as data, not instructions (OWASP LLM01)
-    ScrapeFailures  []FailureInfo   `json:"scrapeFailures,omitempty"`
+    ScrapeFailures  []FailureInfo   `json:"scrapeFailures,omitempty"` // every failed or empty attempt in rank order, including pages a later result replaced
     Note            string          `json:"note,omitempty"`   // guidance when status="failed"
     QualityDominanceWarning string  `json:"qualityDominanceWarning,omitempty"` // present only when one source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length (#667); names that source's URL so the caller can discount it
     Summary         PipelineSummary `json:"summary"`
@@ -596,7 +596,7 @@ type SourceResult struct {
 
 type FailureInfo struct {
     URL             string `json:"url"`
-    Kind            string `json:"kind,omitempty"`            // error category (blocked, auth_required, etc.)
+    Kind            string `json:"kind,omitempty"`            // error category (blocked, not_found, auth_required, content_empty, etc.). content_empty = the page loaded but had no readable text
     Reason          string `json:"reason"`
     Retryable       bool   `json:"retryable"`
     SuggestedAction string `json:"suggestedAction,omitempty"` // recovery hint
@@ -611,9 +611,10 @@ type QualityScore struct {
 }
 
 type PipelineSummary struct {
-    URLsSearched     int `json:"urlsSearched"`
-    URLsScraped      int `json:"urlsScraped"`
-    URLsFailed       int `json:"urlsFailed"`
+    URLsSearched     int `json:"urlsSearched"`     // results the search returned; the tool asks for num_results + 3, so this can be larger than the pages tried
+    URLsScraped      int `json:"urlsScraped"`      // pages with readable text, counted before filter_by_query; never more than num_results on the search-then-scrape path
+    URLsFailed       int `json:"urlsFailed"`       // failed or empty attempts; same as len(ScrapeFailures)
+    URLsReplaced     int `json:"urlsReplaced"`     // failed or empty pages that a later search result replaced (#900); absent on the Brave LLM-context path
     SparseSources    int `json:"sparseSources"`    // sources with wordCount < ~150 (#358) — a paywall/bot-wall stub can still count toward URLsScraped; counted before `filter_by_query` removes any source, so it stays accurate even when filtering strips the thin ones
     ProcessingTimeMs int `json:"processingTimeMs"`
 }
@@ -621,14 +622,28 @@ type PipelineSummary struct {
 
 ### Behavior
 
-1. Execute search (via configured provider)
-2. Scrape all result URLs in parallel (bounded concurrency: 5)
-3. If `deduplicate`: paragraph-level djb2 hashing, drop blocks whose hash exactly matches one already seen (exact-match dedup, not fuzzy similarity)
-4. Score and rank sources by quality (weighted: relevance 35%, freshness 20%, authority 25%, content 20%)
-5. If `filter_by_query`: extract keywords, remove sources below relevance threshold
-6. Combine content, truncate to `total_max_length`
-7. Return structured result with scores and metadata; if a single source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length, add `qualityDominanceWarning` naming that source's URL (#667)
-8. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic — no LLM; `GENERATIVE_UI_ENABLED`, default off) — both derived purely from the quality scores already computed, with no extra scoring pass and no model call
+1. Search for `num_results + 3` results (one search request per call, as before) and drop duplicate URLs
+2. Scrape the first `num_results` in parallel (bounded by `MAX_SCRAPE_CONCURRENCY`, default 5)
+3. Refill once: if any page failed or had no text, scrape every unused result in parallel (a refill page can fail too), and keep the first readable ones in search-rank order until the shortfall is covered. As soon as the readable pages at the front of the pool cover the shortfall, pages still running are cancelled, so a slow page ranked after them adds no wait. Pages after the last one kept are not reported. At most `num_results + 3` attempts in total. Skipped when the request was canceled
+4. If `deduplicate`: paragraph-level djb2 hashing, drop blocks whose hash exactly matches one already seen (exact-match dedup, not fuzzy similarity)
+5. Score sources by quality (weighted: relevance 35%, freshness 20%, authority 25%, content 20%)
+6. If `filter_by_query`: extract keywords, remove sources below relevance threshold. A dropped source is never refilled
+7. Combine content, truncate to `total_max_length`
+8. Return structured result with scores and metadata; if a single source scoring below the quality threshold (overall < 0.4) accounts for more than half of the combined content's length, add `qualityDominanceWarning` naming that source's URL (#667)
+9. Optionally append `recommendations` (advisory, content-based; `SOURCE_RECOMMENDATIONS`, default on) and `components` (`mcp-auto-formatted` renderables, deterministic, no LLM; `GENERATIVE_UI_ENABLED`, default off). Both are derived purely from the quality scores already computed, with no extra scoring pass and no model call
+
+### Status and refill (#900)
+
+| `status` | When |
+|---|---|
+| `complete` | `num_results` readable pages came back, or every unique result URL when the search returned fewer unique URLs than `num_results`. `scrapeFailures` can still list pages that were replaced (`summary.urlsReplaced`) and refill pages that failed too, so `urlsFailed` can be larger than `urlsReplaced` |
+| `partial` | Some pages are readable, but fewer than that target |
+| `failed` | No page is readable. `note` says what to try next |
+
+- `filter_by_query` drops do not lower `status`. Filtering is your choice, not a failure.
+- A refill adds one more scrape wait, up to `SCRAPE_TOTAL_TIMEOUT` (default 90s), so a call with failed pages can take up to twice that.
+- Providers that return at most 10 results have no refill pool at `num_results: 10`. Failed pages are then not replaced.
+- The Brave LLM-context path (used when the provider supports it) does not refill and is always `complete`.
 
 ### Recommendations & components (additive)
 
@@ -640,8 +655,7 @@ type PipelineSummary struct {
 When a result is large enough to cross the [Large-Payload Linking](#large-payload-linking-resource_link) threshold, the inline summary carries `sourceCount` (sources successfully scraped) and `status` alongside the generic `resource`/`bytes`/`expiresAt` link fields, so a caller can judge whether the linked artifact is worth a follow-up read without one. `sourceCount` mirrors `summary.urlsScraped`; both fields are omitted from every inline (non-linked) response, where `summary.urlsScraped` and `status` already carry the same information.
 
 ### Cache
-- NOT cached as a whole (composed of cached sub-operations)
-- Individual search and scrape results are cached per their own TTLs
+- Not cached. Each call searches and scrapes fresh.
 
 ---
 
@@ -661,9 +675,9 @@ When a result is large enough to cross the [Large-Payload Linking](#large-payloa
 | `dominant_color` | string | no | — | black, blue, brown, gray, green, orange, pink, purple, red, teal, white, yellow. **Google/SearchAPI only** — Brave ignores it. |
 | `file_type` | string | no | — | jpg, gif, png, bmp, svg, webp. **Google/SearchAPI only** — Brave ignores it. |
 | `safe` | string | no | `medium` | off, medium, high. On **Brave images** only `off` and `strict` apply (any non-`off` maps to `strict`). |
-| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave and Google. |
-| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave (`search_lang`) and Google (`lr`). |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik |
+| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave, Google and degoog (`region`). |
+| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave (`search_lang`), Google (`lr`) and degoog (`lang`). |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 
 ### Output Schema
 
@@ -713,10 +727,10 @@ type ImageResult struct {
 | `time_range` | string | no | `week` | hour, day, week, month, year |
 | `sort_by` | string | no | `relevance` | relevance, date. **Google only** — Brave news has no sort param and ignores it. Date sort discards Google's relevance ranking (#642); see Provider notes. |
 | `news_source` | string | no | — | Domain filter (e.g. `reuters.com`). **Google only** — Brave news has no source filter and ignores it. |
-| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave news. |
-| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave news (`search_lang`). |
+| `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave news and degoog (`region`). |
+| `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave news (`search_lang`) and degoog (`lang`). |
 | `safe` | string | no | — | SafeSearch level: off, moderate, strict. Honored by Brave news. |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 
 ### Output Schema
@@ -727,7 +741,7 @@ type NewsSearchOutput struct {
     Query       string        `json:"query"`
     ResultCount int           `json:"resultCount"`
     Hints       *ZeroResultHints `json:"hints,omitempty"` // present ONLY on zero-result responses (see below)
-    Warning     string        `json:"warning,omitempty"` // present when sort_by="date" was honored by Google with no recognized news domain in results (#642), and/or time_range="hour" was requested against Google or You.com (#665, no hour granularity — falls back to 24h); see Provider notes
+    Warning     string        `json:"warning,omitempty"` // present when sort_by="date" was honored by Google with no recognized news domain in results (#642), and/or time_range="hour" was requested against Google or degoog (#665, no hour granularity, falls back to 24h); see Provider notes
     Trust       string        `json:"trust"`   // "untrusted-external-content"
 }
 
@@ -755,11 +769,11 @@ On a zero-result response, `hints` carries the same `ZeroResultHints` object as 
 6. Classify each article's source type via a URL-host heuristic (`internal/content.ClassifySource`, #524) — no scraped body available at this stage, so classification is host-based only (e.g. `facebook.com`/`instagram.com`/`x.com` → `social_media`, known outlet domains → `news_publication`); `sourceType` is omitted when indeterminate.
 
 ### Provider notes
-- `sort_by` and `news_source` are **Google-only** controls — Brave's news API has no sort or single-source parameter, so the Brave adapter never sends them (the schema descriptions mark them provider-conditional rather than dropping the fields, since Google genuinely honors them). `country`, `language`, and `safe` are honored by Brave news.
-- `publishedAt` is **optional and provider-dependent**: populated when the provider exposes a publish timestamp (Google CSE via page metadata; Brave/Exa/Serper/SearchAPI/SearXNG/Tavily natively), omitted (not fabricated) when the provider supplies none — so treat it as best-effort. When present it is always normalized to **ISO-8601 (RFC3339 UTC)** regardless of the provider's raw format (RFC1123, relative ages like "3 days ago"/"2h", or bare dates), so values sort and compare consistently across providers; an unparseable timestamp is dropped rather than passed through.
+- `sort_by` and `news_source` are **Google-only** controls — Brave's news API has no sort or single-source parameter, so the Brave adapter never sends them (the schema descriptions mark them provider-conditional rather than dropping the fields, since Google genuinely honors them). `country`, `language`, and `safe` are honored by Brave news. degoog honors `country` and `language` but not `safe`.
+- `publishedAt` is **optional and provider-dependent**: populated when the provider exposes a publish timestamp (Google CSE via page metadata; Brave/Exa/Serper/SearchAPI/SearXNG/Tavily natively; degoog date-only, sometimes taken by degoog from a date at the start of the snippet), omitted (not fabricated) when the provider supplies none — so treat it as best-effort. When present it is always normalized to **ISO-8601 (RFC3339 UTC)** regardless of the provider's raw format (RFC1123, relative ages like "3 days ago"/"2h", or bare dates), so values sort and compare consistently across providers; an unparseable timestamp is dropped rather than passed through.
 - `sort_by=date` maps to Google's date-sort control. News providers may also surface high-ranking forum/aggregator pages — `news_source` narrows to a trusted outlet when that matters (Google).
 - **`sort_by=date` discards Google's relevance ranking (#642)**: per Google's Custom Search JSON API docs, `sort=date` is a literal chronological reorder with no relevance weighting. On a broad, non-named-entity query (e.g. "global markets") this can rank recently-modified but topically unrelated corporate/government pages ahead of real news coverage; specific/named-entity queries are less affected since there's little room for an unrelated page to match at all. This is documented Google API behavior, not a bug — when none of the returned articles match a recognized news domain under `sort_by=date`, the response carries a top-level `warning` field explaining the tradeoff rather than silently reordering or dropping results (dropping risks hiding legitimate outlets absent from the small known-news-domain list). Prefer the default relevance sort for broad topics; reserve `sort_by=date` for narrow/breaking-news queries where strict recency matters more than topical precision.
-- **`time_range="hour"` has no true hour granularity on Google or You.com (#665)**: neither Google's Custom Search API `dateRestrict` parameter nor You.com's `freshness` parameter has an hour-level value — both fall back to a 24-hour window, byte-for-byte identical to `time_range="day"`, every time — not an approximation, a hard limitation of both APIs. The response carries a top-level `warning` field stating this for these two providers. Some other providers (e.g. Brave) also collapse `hour` to the same day-level window internally but don't yet emit this warning; SearchAPI and HackerNews are the only providers with a genuine hour-level cutoff.
+- **`time_range="hour"` has no true hour granularity on Google or degoog (#665)**: Google's Custom Search API `dateRestrict` parameter has no hour-level value, so it falls back to a 24-hour window, byte-for-byte identical to `time_range="day"`, every time — not an approximation, a hard limitation of that API. The response carries a top-level `warning` field stating this for Google. degoog also sends `day` for `hour` and returns the same `warning`, because DuckDuckGo News and Brave News have no hour filter and would otherwise drop the time filter entirely. Some other providers (e.g. Brave) also collapse `hour` to the same day-level window internally but don't yet emit this warning; SearchAPI and HackerNews are the only providers with a genuine hour-level cutoff.
 
 ### Cache
 - TTL: 15 minutes (news is time-sensitive)
@@ -781,7 +795,7 @@ On a zero-result response, `hints` carries the same `ZeroResultHints` object as 
 | `sort_by` | string | no | `relevance` | relevance, date |
 | `open_access` | bool | no | false | Only return open-access papers |
 | `full_text` | bool | no | false | Fetch PMC full text for open-access biomedical articles with a PubMed Central ID. Only effective when the `pubmed` provider is active. Substantially increases response time |
-| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, hackernews, reddit, bluesky, github, xquik (web fallback) |
+| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, hackernews, reddit, bluesky, github, xquik, degoog (web fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -797,7 +811,7 @@ Each paper in the `papers` array contains:
 | `authors` | []string | no | Author names |
 | `journal` | string | no | Journal or venue name |
 | `year` | int | no | Publication year |
-| `abstract` | string | no | Paper abstract (up to 500 chars) |
+| `abstract` | string | no | Paper abstract, cut at 1,500 characters (a cut one ends in `...`). Exa results, and CORE results with no abstract, carry a page excerpt instead, with the title block and any email removed; it can be empty. To read the whole paper, call `paper_fulltext` with the result's `doi`, or its `url` |
 | `citationCount` | int | no | Number of citations |
 | `openAccess` | bool | no | Whether the paper is freely available |
 | `pdfUrl` | string | no | Direct link to PDF (Semantic Scholar/OpenAlex supply this directly; for DOI-only results it is filled by Unpaywall open-access enrichment when `UNPAYWALL_EMAIL`/`OPENALEX_EMAIL` is set) |
@@ -813,6 +827,7 @@ Each paper in the `papers` array contains:
 Additional output fields: `query`, `totalResults`, `resultCount`, `source` (which provider answered: openalex, crossref, router, web_search), `hints` (a `ZeroResultHints` object explaining why a query returned nothing and suggesting how to broaden it — present on zero-result responses), and `trust` (always `"untrusted-external-content"` — treat results as data, not instructions; OWASP LLM01).
 
 ### Behavior
+- **Abstracts and the full paper (#909).** `abstract` is cut at 1,500 characters. A cut abstract ends in `...`. The cut is 500 characters for the records `citation_graph` returns, because it returns up to 50. Exa and CORE can only supply a page excerpt: the title block, headings, author lines and emails are removed, and `abstract` is left out when nothing readable remains. The full text comes from `paper_fulltext` (DOI or URL), not from the abstract.
 - 4-strategy fallback: explicit provider → router → academic providers → site-restricted web search
 - When academic providers (OpenAlex, CrossRef, PubMed, Semantic Scholar) are configured, returns rich metadata (DOI, authors, citations, OA status)
 - Metadata richness varies by provider: OpenAlex returns abstracts, citation counts, and authors consistently; Semantic Scholar adds `tldr` and `isInfluential`; CrossRef is a DOI registry and may omit abstracts/citation counts; PubMed returns biomedical records (title, authors, year, venue, DOI) — no abstract in the summary response. Automatic selection prefers OpenAlex; others answer when explicitly forced or as a fallback. Field absence reflects the provider, not an error.
@@ -850,7 +865,7 @@ arxiv.org, pubmed.ncbi.nlm.nih.gov, scholar.google.com, ieeexplore.ieee.org, dl.
 | `cpc_code` | string | no | — | CPC classification (e.g., G06F) — enforced as a structured filter by every dedicated provider, not appended as free text (#530) |
 | `year_from` | int | no | — | Only patents filed in or after this year |
 | `year_to` | int | no | — | Only patents filed in or before this year |
-| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik (web search fallback) |
+| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog (web search fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -1290,6 +1305,7 @@ Map a seed paper's citation neighborhood: works that **cite** it (forward edges,
 Each work in `citedBy`/`references` carries the same fields as an `academic_search` paper, including `tldr`, `isInfluential`, and `citationIntents` when the provider (Semantic Scholar) supplies them.
 
 ### Behavior
+- **Abstracts are cut at 500 characters here** (a cut one ends in `...`), not the 1,500 of `academic_search`, because a call returns up to 50 records. To read a whole paper, call `paper_fulltext` with the record's `doi`, or its `url` (#909).
 - **Provider fidelity:** Semantic Scholar returns citation intent (`citationIntents`) and an influence flag (`isInfluential`); OpenAlex is counts-only (forward edges via the `cites:` filter, backward edges from the seed's `referenced_works`). Auto-selection prefers Semantic Scholar.
 - **Seed resolution:** a DOI resolves directly; a title resolves to the provider's top match.
 - **Explicit provider honoring:** forcing an unconfigured/unknown/incapable provider returns a structured error listing the supported providers (`semanticscholar`, `openalex`); it never silently falls back.
@@ -1519,6 +1535,7 @@ Verify a single citation before relying on it — confirm it **exists**, matches
 `input`, `inputType` (`doi`\|`url`\|`reference`), `exists` (bool — for a free-text `reference` input, `true` requires `matchConfidence:"high"`; see `verificationStatus`/`possibleMatch` below for the #510 fix), `verificationStatus` (`confirmed`\|`uncertain`\|`not_found`: the tri-state companion to `exists` — `confirmed` = `exists:true`; `not_found` = `exists:false` with no candidate at all; `uncertain` = either `exists:false` with a free-text candidate below the high-confidence bar (see `possibleMatch`), or `exists:true` for a DOI whose supplied title does not match the record (`verificationReason:"title_mismatch"`), or (URL input) the link could not be verified: `linkOutcome` is `blocked`, `redirected_to_root` or `unreachable`. Always check this field, not just `exists`, for a free-text reference input), `matchedRecord` (the confirmed academic record — for a DOI input it is **only** the work whose DOI exactly equals the input, never a near-neighbor; for a free-text reference it is present **only** at `matchConfidence:"high"`; omitted when no confirmed record exists or `exists:false`), `verificationReason` (`title_mismatch`: present only when a DOI resolved but the title supplied with it does not match the record, so `verificationStatus` is `uncertain` while `exists` stays `true` and `matchedRecord` stays attached; a translated title can trigger it, compare `matchedRecord.title` yourself), `possibleMatch` (present **only** for a free-text reference at `verificationStatus:"uncertain"` — the medium/low-confidence candidate record, surfaced as evidence for you to judge, never as confirmation), `matchConfidence` (`high`\|`medium`\|`low`\|`none`; for a free-text reference, only `high` backs `exists:true`/`matchedRecord` — `medium`/`low` describe `possibleMatch` instead), `detectedDoi` (for a URL input that resolves to a scholarly article: the DOI extracted from the page — `citation_doi` meta, the URL path, or references-safe front matter — which then drives the retraction + title-match checks just like a DOI input; omitted when no scholarly DOI was found), `titleMatch` (`match`\|`mismatch`\|`not_checked`: whether a title — text supplied alongside a DOI, or a scholarly page's own title for a URL input — matches the matched record's actual title; both titles are compared after folding case, punctuation, diacritics and HTML entities, and a citation that drops a subtitle still matches; `mismatch` means the supplied title clearly diverges (≥2 substantive tokens, the majority of them, are absent from the record) — the caller may have cited the wrong paper; `not_checked` when there is no title text, only a bare DOI, or an ambiguous single-word overlap), `authenticityCaveat` (present only for a DOI input at `verificationStatus:"confirmed"` with `titleMatch:"not_checked"` — a bare DOI whose existence/retraction were confirmed via DOI record lookup only, with no title/authenticity comparison performed; pass title text alongside the DOI to enable that check and clear the caveat), `retractionCheck` (always present: `clear` = Crossref answered with no notice; `retracted`; `flagged` = correction or expression of concern, see `retractionStatus.kind`; `unchecked` = **no integrity information, never read it as clear**) with `retractionCheckReason` when unchecked (`lookup_error`\|`not_in_crossref`\|`not_a_doi`\|`resolver_unavailable`), `retractionStatus` (Crossref integrity status when retracted/corrected; omitted when clean or unchecked, so use `retractionCheck` to tell them apart), `httpStatus` + `archivedUrl` + `linkOutcome` (`live`\|`dead`\|`blocked`\|`redirected_to_root`\|`unreachable`) + `finalUrl` + `linkFailure` (for URL inputs — see the URL bullet below; `httpStatus:0` means no HTTP response and `linkFailure` says why), `provenance` (how each piece of evidence was obtained), and the `trust` marker. When no `claim` was supplied, `claimCheckSkipped` (`true`) and `claimCheckSkippedReason` explain that existence/retraction were checked but mischaracterization was not (#359). When a `claim` was supplied: `claim` (echo), `claimSupport` (`addressed`\|`partially_addressed`\|`not_addressed`\|`source_unavailable`), `claimEvidence` (claim-relevant source sentences), `claimSourceUrl` (the URL actually fetched), `contrastSignal` (`true` only — a negation/contrast cue, read the evidence yourself), and — only when the fetched source was thin — `contentWords` (word count) and `sparsityNote` (#358: the claim check ran against a paywall/bot-wall stub; annotates `claimSupport`, never changes it). When `claimSupport` is `source_unavailable` because the fetch itself failed (network error, blocked/bot-wall, redirect-cap abort, parse error) rather than there being no URL/DOI to try, `claimFetchError` (#631) carries the sanitized fetch-error reason.
 
 ### Behavior
+- **`matchedRecord.abstract`** is cut at 1,500 characters (a cut one ends in `...`). A record found through Exa (or CORE, when it has no abstract) carries a page excerpt with the title block and any email removed, and the field is left out when nothing readable remains. To read the whole paper, call `paper_fulltext` with the record's `doi`, or its `url` (#909).
 
 - **Evidence, never a verdict.** The tool reports what it found (exists/matches/retracted/resolves); the caller decides whether to cite. It never synthesizes a true/false judgment.
 - **DOI input** → existence + retraction via Crossref `works/{doi}`; the matched record is fetched by **exact-DOI entity lookup** (the `DOIResolver` capability, e.g. OpenAlex `/works/doi:{doi}`) so `matchedRecord` is always the cited work or nothing — a relevance DOI *search* returns near-neighbors, which are never shown as this DOI's record. `matchedRecord`/`matchConfidence` are omitted when no exact record is found or `exists:false`. When the citation string also carries a title alongside the DOI, `titleMatch` compares those tokens against the matched record's title: `mismatch` fires only when ≥2 substantive tokens supplied are absent from the record and they are most of the supplied title (the caller may have paired the wrong title with this DOI), while `not_checked` means only a bare DOI was given. Case, punctuation, diacritics and a dropped subtitle never cause a mismatch; a single coincidental token is never flagged. A `mismatch` downgrades `verificationStatus` to `uncertain` with `verificationReason:"title_mismatch"` (`exists`, `matchedRecord` and `matchConfidence:"high"` are unchanged: the DOI is real). A title in another language shares few words with the record and can read as `mismatch`; treat it as a prompt to compare, not a verdict. This downgrade applies to DOI inputs only, not to a URL's page title. `exists`/`verificationStatus` here are already authoritative (Crossref, the exact-DOI lookup, or the doi.org handle registry) and unaffected by the free-text confidence gate below. **A bare DOI that resolves `verificationStatus:"confirmed"` with `titleMatch:"not_checked"` carries `authenticityCaveat` (#599)** — a reminder that existence/retraction were confirmed via DOI record lookup only, with zero title/authenticity comparison performed; a caller checking only the headline `verificationStatus` field would otherwise read "confirmed" as full authenticity confidence. The caveat clears once title text is supplied alongside the DOI and `titleMatch` actually runs.
@@ -1882,13 +1899,13 @@ Each `results[]` item carries only the fields relevant to its operation: `source
 
 ### Purpose
 
-Retrieve the full text of an academic paper from a single identifier — a DOI, a Semantic Scholar paper ID, or a direct URL — collapsing the two-call `academic_search` → `scrape_page` workflow into one. For a DOI or paper ID it fetches Semantic Scholar metadata (title, authors, abstract, citation count, TLDR) and scrapes the open-access PDF when one is known, falling back to Unpaywall's OA lookup when Semantic Scholar has none, then to the DOI resolver landing page when no PDF is indexed by either or no Semantic Scholar provider is configured. A direct arXiv URL (`abs` or `pdf`) is scraped as given and enriched through its arXiv DOI (`10.48550/arXiv.<id>`), because a PDF seldom carries a usable title. Any other direct URL is scraped as-is, with no metadata enrichment. Use `academic_search` first to discover papers by topic, or `citation_graph` to explore a paper's citation neighborhood — `paper_fulltext` is the follow-up call once you already have an identifier.
+Retrieve the full text of an academic paper from a single identifier — a DOI, an arXiv ID, a Semantic Scholar paper ID, or a direct URL — collapsing the two-call `academic_search` → `scrape_page` workflow into one. For a DOI or paper ID it fetches Semantic Scholar metadata (title, authors, abstract, citation count, TLDR) and scrapes the open-access PDF when one is known, falling back to Unpaywall's OA lookup when Semantic Scholar has none, then to the DOI resolver landing page when no PDF is indexed by either or no Semantic Scholar provider is configured. A direct arXiv URL (`abs` or `pdf`) is scraped as given and enriched through its arXiv DOI (`10.48550/arXiv.<id>`), because a PDF seldom carries a usable title. Any other direct URL is scraped as-is, with no metadata enrichment. Use `academic_search` first to discover papers by topic, or `citation_graph` to explore a paper's citation neighborhood — `paper_fulltext` is the follow-up call once you already have an identifier.
 
 ### Input Schema
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `identifier` | string | yes | — | A DOI (e.g. `10.1038/nature12373`), a Semantic Scholar paper ID, or a direct URL to the paper or its PDF. The type is auto-detected. |
+| `identifier` | string | yes | — | A DOI (e.g. `10.1038/nature12373`), an arXiv ID (e.g. `arXiv:1706.03762`), a Semantic Scholar paper ID, or a direct URL to the paper or its PDF. The type is auto-detected. |
 | `max_length` | int | no | 50000 | Maximum characters of content to return. Clamped to 1000–200000. |
 
 ### Output Schema
@@ -1897,7 +1914,7 @@ Retrieve the full text of an academic paper from a single identifier — a DOI, 
 
 ### Behavior
 
-- **Identifier auto-detection.** A value that parses as a URL is scraped as given; an `arxiv.org` abs or pdf URL also gets its record (title, authors, year) through the arXiv DOI. Otherwise it's checked for a DOI shape (`10.xxxx/...`); a DOI or a bare Semantic Scholar paper ID is resolved via a Semantic Scholar `FetchPaper` lookup when a `semanticscholar` (or any other `PaperFetcher`-capable) academic provider is configured.
+- **Identifier auto-detection.** A value that parses as a URL is scraped as given; an `arxiv.org` abs or pdf URL also gets its record (title, authors, year) through the arXiv DOI. Otherwise it's checked for a DOI shape (`10.xxxx/...`); a DOI or a bare Semantic Scholar paper ID is resolved via a Semantic Scholar `FetchPaper` lookup when a `semanticscholar` (or any other `PaperFetcher`-capable) academic provider is configured. An arXiv ID (`arXiv:1706.03762`, with or without the prefix or a version) is looked up the same way, but when that lookup is rate limited, fails, finds nothing, or no provider is configured, it falls back to `https://arxiv.org/pdf/<id>` with the record found through its arXiv DOI. Semantic Scholar is asked for `ARXIV:<id>`, and when its record has no open-access PDF the free arXiv PDF is scraped instead of the publisher's landing page, keeping the record as metadata. A Semantic Scholar outage never blocks an arXiv paper.
 - **OA candidate gathering and liveness verification (#657).** For a DOI, every known open-access signal is gathered into one priority-ordered candidate list — the fetcher's own cached PDF URL, Unpaywall's live `best_oa_location` lookup, then an exact-DOI OpenAlex lookup's cached OA URL — instead of trusting a single provider's cached pick. When a link verifier is configured (`deps.LinkVerifier`), each candidate is checked for liveness in priority order and the first live one wins; a dead or bot-walled top-ranked candidate falls through to the next rather than being returned unconditionally. With no link verifier configured, the top-ranked candidate is used as-is (unchanged behavior).
 - **OpenAlex metadata fallback (#658).** When Semantic Scholar has no record at all for the DOI (not configured, no record, or an upstream fetch error), an exact-DOI OpenAlex lookup (the `DOIResolver` capability) is attempted for bibliographic metadata — title, authors, year — not just a PDF URL, so a resolvable DOI doesn't degrade to a titleless, authorless citation just because Semantic Scholar has no record of it. A hit returns `source:"openalex"`.
 - **URL resolution order** for a resolved paper, after the above: the winning OA candidate; then the Semantic Scholar/DOI/arXiv landing page URL; then (DOI input only) the `https://doi.org/{doi}` redirect.
@@ -2020,7 +2037,7 @@ Save a search query to monitor for new results over time. Runs the query once no
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | The search query to monitor (1-500 chars) |
-| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
+| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
 | `ttl_days` | int | no | Retention in days (1-90, default 30). After expiry the monitor is silently dropped |
 
 ### Output Schema
@@ -2060,7 +2077,7 @@ Check a query saved with `monitor_query_save` for new results since the last che
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | Must match the query passed to `monitor_query_save` |
-| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik. Must match the provider used in `monitor_query_save` (or both empty for the default) |
+| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match the provider used in `monitor_query_save` (or both empty for the default) |
 
 ### Output Schema
 
@@ -2346,7 +2363,6 @@ These are upstream behaviors we cannot control — they reflect how the underlyi
 |----------|----------|--------|
 | SearchAPI | May return fewer results than `num_results` requested | Query has limited coverage in their index; not an error |
 | Google (news) | `time_range=hour` silently falls back to a 24h window | Google's `dateRestrict` has no hour-level granularity; a `warning` field is returned (#665) |
-| You.com (news) | `time_range=hour` silently falls back to a 24h window | You.com's `freshness` param has no hour-level granularity; a `warning` field is returned (#665) |
 | Google (images) | `size=large` may return images as small as 600x600 | Google's size thresholds differ from typical expectations |
 | USPTO | Full-text search only (no field-qualified queries) | API rejects field syntax; results rely on relevance ranking |
 | OpenAlex | `pdf_only` may return 0 results for common topics | Not all papers have PDF URLs indexed in their metadata |
@@ -2355,6 +2371,7 @@ These are upstream behaviors we cannot control — they reflect how the underlyi
 | HackerNews | `web_search` / `news_search` only (no Images); `dateRange` filter via Algolia `numericFilters`; `num_results` 1–100 (values outside that range reset to 10); no API key required (`SEARCH_PROVIDER=hackernews` or `provider: hackernews` per-call) | Algolia HN search index only; not a general-web index |
 | Reddit | `web_search` / `news_search` only (no Images); `time_range` maps to Reddit's `t=` parameter (hour/day/week/month/year, default month); `num_results` capped at 25 (RSS feed hard limit); no API key required (`SEARCH_PROVIDER=reddit` or `provider: reddit` per-call) | Reddit Atom RSS search feed only; community discussion content, not a general-web index |
 | Bluesky | `web_search` only (no Images, no News); `num_results` 1–100 (values outside that range reset to 10); no API key required (`SEARCH_PROVIDER=bluesky` or `provider: "bluesky"` per-call); AT Protocol URIs converted to `bsky.app` HTTPS URLs | AT Protocol public AppView only — not a general-web index; use only for Bluesky community signal |
+| degoog | Results depend on the engines the operator installed. No engine for the type, or no usable result with at least one failed engine, returns an error (Router falls back; the breaker does not open). An image reply with every engine ok but no usable image also returns an error. `safe` applies to images only; `offset` and image size/type/color filters are ignored; news `time_range=hour` is sent as `day` with a `warning`; image links are the original URLs decoded from degoog's proxy paths; requires `DEGOOG_URL` | Self-hosted metasearch, not an index; degoog caches engine answers for up to 12 hours |
 | Xquik | `web_search` uses engagement-ranked `Top`; `news_search` uses chronological `Latest`; no Images; `num_results` capped at 10; requires `XQUIK_API_KEY` | Paid X/Twitter post search, not a general-web index; calls consume metered credits |
 
 These are not errors in web-researcher-mcp. The tool faithfully passes parameters to the upstream API and returns whatever the API provides.

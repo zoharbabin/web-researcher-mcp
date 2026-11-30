@@ -160,6 +160,31 @@ func TestRedditProvider429(t *testing.T) {
 	}
 }
 
+// TestRedditProviderBlockedFeed (#912): Reddit answers a blocked client with
+// HTTP 404 and an Atom feed titled "Not Found". The error must say what
+// happened and never carry the raw XML.
+func TestRedditProviderBlockedFeed(t *testing.T) {
+	t.Parallel()
+	const notFoundFeed = `<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><title>Not Found</title></feed>`
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
+		p := newRedditTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(notFoundFeed))
+		})
+		_, err := p.Web(context.Background(), WebSearchParams{Query: "test", NumResults: 5})
+		if err == nil {
+			t.Fatalf("HTTP %d: expected an error, got nil", status)
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "not available from this network") || !strings.Contains(msg, "Use another provider") {
+			t.Errorf("HTTP %d: error = %q, want it to say the feed is unavailable and to use another provider", status, msg)
+		}
+		if strings.Contains(msg, "<?xml") || strings.Contains(msg, "Not Found") || strings.Contains(msg, "<feed") {
+			t.Errorf("HTTP %d: error carries the response body: %q", status, msg)
+		}
+	}
+}
+
 func TestRedditProviderNon200(t *testing.T) {
 	t.Parallel()
 	p := newRedditTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -171,6 +196,9 @@ func TestRedditProviderNon200(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "503") {
 		t.Errorf("error message should mention 503, got %q", err.Error())
+	}
+	if strings.Contains(err.Error(), "<") {
+		t.Errorf("error message carries a response body: %q", err.Error())
 	}
 }
 

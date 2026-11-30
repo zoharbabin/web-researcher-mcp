@@ -474,7 +474,7 @@ func openAlexWorkToResult(work *openAlexWork) AcademicResult {
 			result.Authors = append(result.Authors, a.Author.DisplayName)
 		}
 	}
-	result.Abstract = truncateText(reconstructAbstract(work.AbstractInvertedIndex), 500)
+	result.Abstract = truncateText(reconstructAbstract(work.AbstractInvertedIndex), maxAbstractRunes)
 	if result.URL == "" && result.DOI != "" {
 		result.URL = "https://doi.org/" + result.DOI
 	}

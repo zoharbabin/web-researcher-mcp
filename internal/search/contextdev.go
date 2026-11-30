@@ -112,7 +112,7 @@ func (c *ContextDevProvider) Web(ctx context.Context, params WebSearchParams) ([
 				URL         string  `json:"url"`
 				Description *string `json:"description"`
 				Highlights  *struct {
-					Code       string    `json:"code"`
+					Code       *string   `json:"code"`
 					Highlights *[]string `json:"highlights"`
 				} `json:"highlights"`
 			} `json:"results"`
@@ -131,19 +131,15 @@ func (c *ContextDevProvider) Web(ctx context.Context, params WebSearchParams) ([
 			}
 			snippet := ""
 			if h := item.Highlights; h != nil {
-				switch h.Code {
-				case "SUCCESS":
-					if h.Highlights == nil {
-						return errors.New("context: invalid Highlights")
-					}
+				if h.Code == nil {
+					return errors.New("context: invalid Highlights")
+				}
+				if *h.Code == "SUCCESS" && h.Highlights != nil {
 					passages := *h.Highlights
 					for i := range passages {
 						passages[i] = strings.TrimSpace(passages[i])
 					}
 					snippet = strings.TrimSpace(strings.Join(passages, "\n"))
-				case "NOT_REQUESTED", "TIMEOUT", "CONTENT_TOO_LARGE", "WEBSITE_ACCESS_ERROR", "WEBSITE_BLOCKED", "ERROR":
-				default:
-					return errors.New("context: invalid Highlights")
 				}
 			}
 			if snippet == "" {

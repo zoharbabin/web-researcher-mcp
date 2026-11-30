@@ -7,11 +7,11 @@
     "url": "https://github.com/zoharbabin/web-researcher-mcp",
     "source": "github"
   },
-  "version": "1.51.1",
+  "version": "1.52.0",
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/zoharbabin/web-researcher-mcp:1.51.1",
+      "identifier": "ghcr.io/zoharbabin/web-researcher-mcp:1.52.0",
       "transport": {
         "type": "stdio"
       },
@@ -30,7 +30,7 @@
         },
         {
           "name": "SEARCH_PROVIDER",
-          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, or xquik",
+          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, context, exa, hackernews, reddit, bluesky, github, xquik, or degoog",
           "isRequired": false
         },
         {
@@ -60,6 +60,17 @@
           "name": "SEARXNG_URL",
           "description": "SearXNG instance URL",
           "isRequired": false
+        },
+        {
+          "name": "DEGOOG_URL",
+          "description": "degoog instance base URL (self-hosted metasearch, no API keys)",
+          "isRequired": false
+        },
+        {
+          "name": "DEGOOG_API_KEY",
+          "description": "degoog search API key, only when the instance protects search routes",
+          "isRequired": false,
+          "isSecret": true
         },
         {
           "name": "TAVILY_API_KEY",
@@ -107,7 +118,7 @@
     },
     {
       "registryType": "oci",
-      "identifier": "docker.io/zoharbabin/web-researcher-mcp:1.51.1",
+      "identifier": "docker.io/zoharbabin/web-researcher-mcp:1.52.0",
       "transport": {
         "type": "stdio"
       }

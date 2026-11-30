@@ -2488,6 +2488,7 @@ class Summary:
     processingTimeMs: Optional[int] = None
     sparseSources: Optional[int] = None
     urlsFailed: Optional[int] = None
+    urlsReplaced: Optional[int] = None
     urlsScraped: Optional[int] = None
     urlsSearched: Optional[int] = None
 
@@ -2499,6 +2500,7 @@ class Summary:
             processingTimeMs=d.get('processingTimeMs'),
             sparseSources=d.get('sparseSources'),
             urlsFailed=d.get('urlsFailed'),
+            urlsReplaced=d.get('urlsReplaced'),
             urlsScraped=d.get('urlsScraped'),
             urlsSearched=d.get('urlsSearched'),
         )

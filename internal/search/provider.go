@@ -62,8 +62,10 @@ type SearchResult struct {
 	ExtraSnippets []string `json:"extraSnippets,omitempty"`
 	// PublishedAt (#356) is an RFC3339 timestamp normalized by
 	// normalizePublishedAt, populated only by providers whose web response
-	// carries a date (Google, Tavily, Exa, SearXNG, HackerNews). Empty when
-	// the provider has no date signal — never guessed from snippet/title text.
+	// carries a date (Google, Tavily, Exa, SearXNG, HackerNews, degoog). Empty
+	// when the provider has no date signal. This server never guesses it from
+	// snippet/title text; degoog itself may take a date-only value from a date
+	// at the start of an engine snippet.
 	PublishedAt string `json:"publishedAt,omitempty"`
 	// Engagement (#281) carries provider-supplied engagement metrics. Nil
 	// when the provider does not surface any — absence means "unavailable",
@@ -227,7 +229,7 @@ type Deps struct {
 }
 
 // SupportedProviders lists all provider names that can be configured.
-var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "context", "exa", "hackernews", "reddit", "bluesky", "github", "xquik"}
+var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "context", "exa", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog"}
 
 func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 	switch cfg.Provider {
@@ -259,6 +261,8 @@ func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 		return NewGitHubProvider(cfg.GitHubToken, deps)
 	case "xquik":
 		return NewXQuikProvider(cfg.XQuikAPIKey, deps)
+	case "degoog":
+		return NewDegoogProvider(cfg.DegoogURL, cfg.DegoogAPIKey, deps)
 	default:
 		if cfg.GoogleAPIKey != "" && cfg.GoogleCX != "" {
 			return NewGoogleProvider(cfg.GoogleAPIKey, cfg.GoogleCX, deps)
@@ -320,6 +324,10 @@ func NewProviderByName(name string, cfg config.SearchConfig, deps Deps) Provider
 	case "xquik":
 		if cfg.XQuikAPIKey != "" {
 			return NewXQuikProvider(cfg.XQuikAPIKey, deps)
+		}
+	case "degoog":
+		if cfg.DegoogURL != "" {
+			return NewDegoogProvider(cfg.DegoogURL, cfg.DegoogAPIKey, deps)
 		}
 	}
 	return nil

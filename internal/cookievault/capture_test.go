@@ -24,6 +24,8 @@ type fakeSession struct {
 	done     chan struct{}
 	closed   atomic.Int32
 	doneOnce sync.Once
+	// textReads counts the page readings, so a test can wait for the first one.
+	textReads atomic.Int32
 }
 
 func newFakeSession(cookies ...Cookie) *fakeSession {
@@ -36,7 +38,21 @@ func (s *fakeSession) PageText(context.Context) (string, error) {
 	case <-s.done: // like the real driver: no page left, no text
 		return "", nil
 	default:
+		s.textReads.Add(1)
 		return s.text, nil
+	}
+}
+
+// waitForPageRead blocks until the capturer has read the page once, or stop is
+// closed. A test that closes the window uses it, so it cannot close the window
+// before the page was ever seen.
+func (s *fakeSession) waitForPageRead(stop <-chan struct{}) {
+	for s.textReads.Load() == 0 {
+		select {
+		case <-stop:
+			return
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 func (s *fakeSession) Done() <-chan struct{} { return s.done }
@@ -482,8 +498,13 @@ func TestLoginWindowSiteBlocked(t *testing.T) {
 		sess.text = text
 		c := fastCapturer(t, &fakeDriver{sess: sess}, 1, 5*time.Second)
 		c.baseline = time.Minute // cookies present at open are not a sign-in
+		stop := make(chan struct{})
+		defer close(stop)
 		go func() {
-			time.Sleep(50 * time.Millisecond)
+			// Close the window only after the page was read. A fixed sleep could
+			// close it first on a loaded machine, and then the capturer never
+			// learns the page was a block page.
+			sess.waitForPageRead(stop)
 			sess.userClosesWindow()
 		}()
 		_, err := c.LoginWindow(context.Background(), subjA, "https://www.example.com/login")

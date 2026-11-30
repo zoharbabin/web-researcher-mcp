@@ -158,7 +158,7 @@ type Provider interface {
 }
 ```
 
-Several providers implement this interface — Google PSE, Brave, Serper, SearXNG, SearchAPI.io, Tavily, Exa, DuckDuckGo (the zero-config, no-key fallback), and Hacker News (the no-key HN Algolia index, `internal/search/hackernews.go`). The canonical list is `search.SupportedProviders` in `internal/search/provider.go`. The `Router` also implements `Provider`, enabling transparent multi-provider fallback — tools don't need to know whether they're calling a single provider or a routing layer.
+Several providers implement this interface — Google PSE, Brave, Serper, SearXNG, degoog (self-hosted metasearch, `internal/search/degoog.go`), SearchAPI.io, Tavily, Exa, DuckDuckGo (the zero-config, no-key fallback), and Hacker News (the no-key HN Algolia index, `internal/search/hackernews.go`). The canonical list is `search.SupportedProviders` in `internal/search/provider.go`. The `Router` also implements `Provider`, enabling transparent multi-provider fallback — tools don't need to know whether they're calling a single provider or a routing layer.
 
 This HN *search provider* is a separate integration from the HN *scrape-time* fetcher in the Performance table below (`internal/scraper/hackernews.go`) — one indexes and ranks HN stories for `news_search`/`web_search`, the other fetches a specific item/thread/user directly from HN's own Firebase API when `scrape_page` is pointed at an `news.ycombinator.com` URL. They share no code and hit different upstream APIs.
 
@@ -262,7 +262,7 @@ For exact versions, see `go.mod`. All dependencies use MIT, Apache 2.0, or BSD l
 | Scrape (browser) | 2-10s | go-rod headless, bounded to MaxBrowserConcurrency (independent pool, #472) |
 | YouTube transcript | 1-5s | 3-strategy: captions → timedtext API → description |
 | Hacker News item/list/user | 200-700ms | Native HN Firebase REST; story + top comments fetched in parallel |
-| search_and_scrape | 2-15s | Parallel scrape (semaphore, default 5) |
+| search_and_scrape | 2-15s | Parallel scrape (semaphore, default 5), plus one refill wave over the unused results when pages fail |
 
 ## Concurrency Limits
 

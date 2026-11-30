@@ -83,7 +83,7 @@ type ScrapeError struct {
 | Validation | `ErrValidation` | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist | pipeline (validation chokepoint) |
 | Blocked | `ErrBlocked` | HTTP 403, remote bot detection (a real site refusing us) — hard interstitials (Cloudflare/CAPTCHA/Anubis PoW) and soft signup/login/subscribe gates (Crunchbase/SimilarWeb-style anti-bot pages) alike | stealth/html (403) |
 | Browser | `ErrBrowser` | Chrome not found, launch failed, connect failed | browser tier only |
-| Content | `ErrContent` | Page loaded but <100 bytes of useful text extracted | All tiers (composite failure) |
+| Content | `ErrContent` | Page loaded but <100 bytes of useful text extracted, or a scraped page whose content is empty after cleanup | All tiers (composite failure); `emptyPageError` in `search_and_scrape` (#900) |
 | Auth | `ErrAuth` | HTTP 401, login redirect detected | stealth, html |
 | Rate Limit | `ErrRateLimit` | HTTP 429 | Any tier's HTTP client |
 | Not Found | `ErrNotFound` | HTTP 404/410 (dead link), or a DNS NXDOMAIN ("no such host" / `ERR_NAME_NOT_RESOLVED`) — the domain does not exist and never will on retry | stealth/html/browser, and `networkError()` for any tier's raw dial failure |
@@ -180,7 +180,7 @@ Rate limited (google). Wait 60 seconds and retry, or try a different provider.
 |--------|------------|
 | `retry_after_delay` | Wait N seconds, call same tool again |
 | `try_different_provider` | Re-call with a different `provider` param |
-| `check_api_key` | Tell user to verify API key configuration |
+| `check_api_key` | Tell user to check the provider's configuration: its API key, or its URL for degoog and SearXNG (the message names the setting) |
 | `broaden_query` | Remove filters or use broader terms |
 | `inform_user` | Tell user this content is permanently inaccessible |
 | `report_bug` | Suggest user file a GitHub issue |
@@ -266,7 +266,7 @@ When consuming error responses, LLM agents can use the structured JSON for auton
 3. Check suggestedAction:
    - "retry_after_delay"      → wait retryAfterSeconds, retry same call
    - "try_different_provider" → re-call with provider set to one from alternatives[]
-   - "check_api_key"          → inform user their API key needs configuration
+   - "check_api_key"          → inform user their provider setting (API key, or URL for degoog and SearXNG) needs configuration; the message names it
    - "broaden_query"          → remove filters or use broader terms
    - "inform_user"            → tell user this content is inaccessible
    - "report_bug"             → suggest user file a GitHub issue
@@ -292,7 +292,9 @@ New call sites are free to introduce further `Action` values. Treat an unrecogni
 
 ### Partial Success (search_and_scrape)
 
-The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. On `"partial"`, check `scrapeFailures[]` for per-URL recovery options.
+The `status` field tells you immediately: `"complete"`, `"partial"`, or `"failed"`. Pages that fail or have no text are replaced by the next search result (#900), so `"complete"` can still carry `scrapeFailures[]` for the replaced pages (`summary.urlsReplaced` counts them) and for refill pages that failed too, so `summary.urlsFailed` can be larger than `summary.urlsReplaced`. `"partial"` means some pages are readable, but fewer than `num_results` (or fewer than every unique result URL, when the search returned fewer unique URLs than `num_results`). Then check `scrapeFailures[]` for per-URL recovery options.
+
+A scanned PDF (no text layer) shows as `content_empty` in `scrapeFailures[]` and is refilled like any failed page. `scrape_page` returns the same PDF as a success with `sparsityWarning`.
 
 ---
 

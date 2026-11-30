@@ -61,7 +61,7 @@ func (t *TavilyProvider) News(ctx context.Context, params NewsSearchParams) ([]N
 func (t *TavilyProvider) doWebSearch(ctx context.Context, params WebSearchParams) ([]SearchResult, error) {
 	body := map[string]any{
 		"query":        cappedWebQuery(params),          // cap user query first so an appended site: operator survives (see below)
-		"max_results":  clamp(params.NumResults, 1, 20), // Tavily supports up to 20; the tool layer already caps num_results at 10
+		"max_results":  clamp(params.NumResults, 1, 20), // Tavily supports up to 20; search_and_scrape asks for at most 13 (num_results 10 plus 3 extra)
 		"search_depth": "basic",                         // KISS default (1 credit); "advanced" doubles cost — not exposed
 		"topic":        "general",
 	}

@@ -299,7 +299,7 @@ func (p s2Paper) toAcademicResult() AcademicResult {
 		DOI:           p.ExternalIDs.DOI,
 		Journal:       p.Venue,
 		Year:          p.Year,
-		Abstract:      truncateText(p.Abstract, 500),
+		Abstract:      truncateText(p.Abstract, maxAbstractRunes),
 		CitationCount: p.CitationCt,
 		Source:        "semanticscholar",
 		OpenAccess:    p.IsOpenAcc,

@@ -236,9 +236,17 @@ func filterInfluential(in []search.AcademicResult) []search.AcademicResult {
 	return out
 }
 
+// citationEdgeAbstractRunes keeps citation edge lists small. citation_graph
+// returns up to 50 records, so their abstracts stay at the old, shorter cut.
+// paper_fulltext reads the whole paper.
+const citationEdgeAbstractRunes = 500
+
 func academicResultsToMaps(in []search.AcademicResult) []map[string]any {
 	out := make([]map[string]any, 0, len(in))
 	for _, r := range in {
+		if rs := []rune(r.Abstract); len(rs) > citationEdgeAbstractRunes {
+			r.Abstract = string(rs[:citationEdgeAbstractRunes]) + "..."
+		}
 		out = append(out, academicResultToMap(r))
 	}
 	return out

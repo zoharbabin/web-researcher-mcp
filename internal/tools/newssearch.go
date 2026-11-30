@@ -60,7 +60,7 @@ func newsDateSortRelevanceWarning(sortBy, providerUsed string, articles []newsAr
 // provider APIs have no hour-level date restriction and collapse
 // time_range="hour" to a 24h day window, byte-for-byte identical to
 // time_range="day" (see mapTimeRange in internal/search/google.go and
-// mapYouComFreshness in internal/search/youcom.go). This is a genuine
+// degoogNewsTime in internal/search/degoog.go). This is a genuine
 // upstream API constraint the mapping already handles correctly, not a bug;
 // the gap is that nothing told the caller their "hour" request silently
 // became a 24h window. Fires only when the caller explicitly asked for
@@ -72,8 +72,8 @@ func newsHourGranularityWarning(timeRange, providerUsed string) string {
 	switch providerUsed {
 	case "google":
 		return "time_range=\"hour\" was requested, but Google's Custom Search API has no hour-level date restriction — it fell back to day granularity (results from the last 24 hours), identical to time_range=\"day\". This is a hard limitation of Google's API, not an approximation. Use a different provider (e.g. brave) if strict last-hour freshness matters."
-	case "youcom":
-		return "time_range=\"hour\" was requested, but You.com's Search API has no hour-level freshness value — it fell back to day granularity (results from the last 24 hours), identical to time_range=\"day\". This is a hard limitation of You.com's API, not an approximation."
+	case "degoog":
+		return "time_range=\"hour\" was requested, but some degoog news engines (DuckDuckGo News, Brave News) have no hour filter and would drop the time filter entirely, so this server sent \"day\" instead (results from the last 24 hours). Use searchapi, which has a real hour cutoff, if strict last-hour freshness matters."
 	default:
 		return ""
 	}
@@ -104,8 +104,8 @@ type newsSearchInput struct {
 	TimeRange  string `json:"time_range,omitempty" jsonschema:"Restrict to a time period. Default: week."`
 	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort order (date = newest first). Default: relevance. Google only — Brave news has no sort param and ignores it. Date sort discards Google's relevance ranking, so broad/generic queries can surface non-news pages; prefer default relevance unless strict recency ordering is required."`
 	NewsSource string `json:"news_source,omitempty" jsonschema:"Restrict to a specific news outlet domain (e.g. reuters.com, bbc.co.uk). Google only — Brave news has no source filter and ignores it."`
-	Country    string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave news."`
-	Language   string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave news (search_lang)."`
+	Country    string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave news and degoog (region)."`
+	Language   string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave news (search_lang) and degoog (lang)."`
 	Safe       string `json:"safe,omitempty" jsonschema:"SafeSearch level. Honored by Brave news."`
 	Provider   string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
 	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. Sources are automatically recorded for recovery after context loss."`

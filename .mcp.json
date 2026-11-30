@@ -19,6 +19,8 @@
         "SEARXNG_URL": "${SEARXNG_URL:-}",
         "SEARXNG_BASIC_AUTH": "${SEARXNG_BASIC_AUTH:-}",
         "SEARXNG_HEADERS": "${SEARXNG_HEADERS:-}",
+        "DEGOOG_URL": "${DEGOOG_URL:-}",
+        "DEGOOG_API_KEY": "${DEGOOG_API_KEY:-}",
         "SEARCH_PROVIDER": "${SEARCH_PROVIDER:-google}",
         "SEARCH_ROUTING": "${SEARCH_ROUTING:-}",
         "USPTO_API_KEY": "${USPTO_API_KEY:-}",
