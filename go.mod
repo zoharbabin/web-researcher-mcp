@@ -14,7 +14,7 @@ require (
 	github.com/modelcontextprotocol/go-sdk v1.8.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/razvandimescu/gopdf v0.11.2
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/zendev-sh/goai v0.11.0
 	golang.org/x/net v0.63.0
 	golang.org/x/sync v0.25.0
