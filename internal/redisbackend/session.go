@@ -285,17 +285,11 @@ func (m *SessionManager) Delete(tenantID, userID, sessionID string) {
 func (m *SessionManager) DeleteAll() {
 	// Scan the namespace and delete in batches. Admin flush is rare; SCAN avoids
 	// blocking Redis with KEYS.
-	iter := m.b.client.Scan(m.ctx, 0, m.b.key("session", "*"), 100).Iterator()
-	for iter.Next(m.ctx) {
-		_ = m.b.client.Del(m.ctx, iter.Val()).Err()
-	}
-	idxIter := m.b.client.Scan(m.ctx, 0, m.b.key("session:index", "*"), 100).Iterator()
-	for idxIter.Next(m.ctx) {
-		_ = m.b.client.Del(m.ctx, idxIter.Val()).Err()
-	}
-	completedIter := m.b.client.Scan(m.ctx, 0, m.b.key("session:completed", "*"), 100).Iterator()
-	for completedIter.Next(m.ctx) {
-		_ = m.b.client.Del(m.ctx, completedIter.Val()).Err()
+	for _, pattern := range []string{"session", "session:index", "session:completed"} {
+		iter := m.b.client.Scan(m.ctx, 0, m.b.key(pattern, "*"), 100).Iterator()
+		for key := range iter.Vals(m.ctx) {
+			_ = m.b.client.Del(m.ctx, key).Err()
+		}
 	}
 }
 
@@ -361,8 +355,7 @@ func (m *SessionManager) DeleteByTenant(tenantID string) int {
 func (m *SessionManager) ActiveCount() int {
 	var total int
 	iter := m.b.client.Scan(m.ctx, 0, m.b.key("session:index", "*"), 100).Iterator()
-	for iter.Next(m.ctx) {
-		indexKey := iter.Val()
+	for indexKey := range iter.Vals(m.ctx) {
 		n, err := m.b.client.SCard(m.ctx, indexKey).Result()
 		if err != nil {
 			continue
