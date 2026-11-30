@@ -129,7 +129,7 @@ func (f texFontFix) apply(text string) string {
 	sb.Grow(len(text) + 8)
 	for _, r := range text {
 		if r < 0x80 {
-			code := byte(r)
+			code := byte(r) // #nosec G115 -- guarded by r < 0x80, so it always fits a byte
 			if rep, ok := f.enc.table[code]; ok && (code < 0x20 || (!f.hasBase && !f.named[code])) {
 				sb.WriteString(rep)
 				continue
