@@ -119,8 +119,8 @@ func (h *httpHarness) waitReady() {
 	h.t.Fatalf("server not ready within 15s:\n%s", h.stderr.String())
 }
 
-// post sends a JSON-RPC message to /mcp/ (trailing slash is mandatory: POSTing
-// to /mcp would 308-redirect and Go drops the body on redirect). It sets the
+// post sends a JSON-RPC message to /mcp/ (/mcp answers directly too, see
+// TestHTTP_MCPPathWithoutSlash; this helper keeps the legacy form). It sets the
 // dual Accept the Streamable HTTP handler requires, propagates the negotiated
 // Mcp-Session-Id, and applies any per-harness extra headers (auth, request-id).
 // It returns the raw *http.Response so callers can assert status/headers before
@@ -452,5 +452,33 @@ func TestHTTP_CORSEscapeHatch(t *testing.T) {
 	defer resp.Body.Close()
 	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
 		t.Errorf("CORS_STRICT=false should reflect any origin, got %q want %q", got, origin)
+	}
+}
+
+// TestHTTP_MCPPathWithoutSlash guards the single-endpoint rule: POST /mcp must
+// answer directly. A redirect to /mcp/ breaks clients that do not follow it.
+func TestHTTP_MCPPathWithoutSlash(t *testing.T) {
+	h := newHTTPHarness(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.baseURL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /mcp: status %d (Location %q), want 200 with no redirect", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }

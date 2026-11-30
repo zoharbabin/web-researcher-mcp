@@ -124,7 +124,7 @@ OAUTH_AUDIENCE=https://api.example.com \
 When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively and does not read STDIO; when `PORT` is unset it runs STDIO exclusively. The two transports are mutually exclusive, so a container started with `PORT` set but no stdin attached (`docker run -p ... -e PORT=...`) stays up serving HTTP.
 
 **Endpoints:**
-- `/mcp/` — Streamable HTTP MCP endpoint (handles POST and streaming)
+- `/mcp` — Streamable HTTP MCP endpoint (POST only). `/mcp/` is accepted too, so older client configs keep working
 - `GET /health/live` — Liveness probe (always 200, `ok`; a degraded-but-alive process must not be killed)
 - `GET /health/ready` — Readiness probe. When multi-provider routing is configured, returns `503` (with the health snapshot JSON) **only when every provider's circuit breaker is open** — the pod cannot serve any query and should be pulled from the load balancer; `200` otherwise (`healthy` or `degraded`, since fallback providers still serve). With no routing (single-provider / zero-config), it is a static `200 ready` — there is no breaker ladder to gate on and the process is ready by construction.
 - `GET /metrics` — Prometheus metrics
@@ -149,7 +149,7 @@ When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively 
 
 ### Connecting an AI client to a remote HTTP endpoint
 
-Once you have a server running with `PORT` set (locally or in the cloud), point your MCP client at the `/mcp/` endpoint. The path is the same regardless of host.
+Once you have a server running with `PORT` set (locally or in the cloud), point your MCP client at the `/mcp` endpoint (`/mcp/` also works). The path is the same regardless of host.
 
 **Claude Code** (`~/.claude.json`):
 
@@ -158,7 +158,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "mcpServers": {
     "web-researcher-remote": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
@@ -171,7 +171,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "servers": {
     "web-researcher": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
@@ -184,7 +184,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "mcpServers": {
     "web-researcher": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
