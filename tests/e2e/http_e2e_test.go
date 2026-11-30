@@ -119,8 +119,8 @@ func (h *httpHarness) waitReady() {
 	h.t.Fatalf("server not ready within 15s:\n%s", h.stderr.String())
 }
 
-// post sends a JSON-RPC message to /mcp/ (trailing slash is mandatory: POSTing
-// to /mcp would 308-redirect and Go drops the body on redirect). It sets the
+// post sends a JSON-RPC message to /mcp/ (/mcp answers directly too, see
+// TestHTTP_MCPPathWithoutSlash; this helper keeps the legacy form). It sets the
 // dual Accept the Streamable HTTP handler requires, propagates the negotiated
 // Mcp-Session-Id, and applies any per-harness extra headers (auth, request-id).
 // It returns the raw *http.Response so callers can assert status/headers before
@@ -452,5 +452,89 @@ func TestHTTP_CORSEscapeHatch(t *testing.T) {
 	defer resp.Body.Close()
 	if got := resp.Header.Get("Access-Control-Allow-Origin"); got != origin {
 		t.Errorf("CORS_STRICT=false should reflect any origin, got %q want %q", got, origin)
+	}
+}
+
+// TestHTTP_MCPPathWithoutSlash guards the single-endpoint rule: POST /mcp must
+// answer directly. A redirect to /mcp/ breaks clients that do not follow it.
+func TestHTTP_MCPPathWithoutSlash(t *testing.T) {
+	h := newHTTPHarness(t)
+	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.baseURL+"/mcp", strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+	req.Header.Set("Mcp-Method", "server/discover")
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatalf("POST /mcp: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /mcp: status %d (Location %q), want 200 with no redirect", resp.StatusCode, resp.Header.Get("Location"))
+	}
+}
+
+// TestHTTP_MCPOriginValidation: with the default CORS_STRICT=true, a request
+// carrying an unlisted Origin is refused with 403 on the MCP endpoint, a listed
+// Origin passes, and a request without Origin (non-browser client) passes.
+func TestHTTP_MCPOriginValidation(t *testing.T) {
+	h := newHTTPHarness(t, "ALLOWED_ORIGINS=https://app.example")
+	body := `{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{` +
+		`"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}`
+	do := func(origin string) int {
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, h.baseURL+"/mcp", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2026-07-28")
+		req.Header.Set("Mcp-Method", "server/discover")
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		resp, err := h.client.Do(req)
+		if err != nil {
+			t.Fatalf("POST /mcp: %v", err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	for origin, want := range map[string]int{
+		"":                     http.StatusOK,
+		"https://app.example":  http.StatusOK,
+		"https://evil.example": http.StatusForbidden,
+		"null":                 http.StatusForbidden,
+	} {
+		if got := do(origin); got != want {
+			t.Errorf("Origin %q: status %d, want %d", origin, got, want)
+		}
+	}
+}
+
+// With BIND_ADDR=127.0.0.1 the server still answers on loopback, and its SSE
+// replies carry X-Accel-Buffering: no so reverse proxies do not hold them back.
+func TestHTTP_BindAddrAndNoProxyBuffering(t *testing.T) {
+	h := newHTTPHarness(t, "BIND_ADDR=127.0.0.1")
+	resp := h.post(jsonRPCRequest{JSONRPC: "2.0", ID: 1, Method: "initialize", Params: map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "bind-e2e", "version": "1"},
+	}}, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Errorf("X-Accel-Buffering = %q, want no", got)
 	}
 }

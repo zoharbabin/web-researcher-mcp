@@ -104,15 +104,23 @@ Client → [Authorization: Bearer <token>] → MCP Server
 - Fetch from `{issuerURL}/.well-known/jwks.json`
 - Cache with auto-refresh (configurable interval, default 1 hour)
 - Graceful degradation: serve from cache if JWKS endpoint is down
-- Implementation: custom RS256 validation (no external JWT library dependency)
+- Implementation: custom JWT validation (no external JWT library dependency)
 
 **Token Requirements:**
-- Algorithm: **RS256 only** — any other `alg` (including `none`, `HS256`, `ES256`) is rejected, defeating algorithm-confusion attacks. JWKS keys advertising a non-RS256 `alg` are skipped.
+- Algorithms: an allow-list of **RS256, PS256 and ES256** (asymmetric only). Any other `alg`, including `none` and every `HS*`, is rejected, defeating algorithm-confusion attacks. A key must fit the token's `alg` (RSA for RS256/PS256, P-256 for ES256) and any `alg` the JWKS pins for it. ES256 signatures must be the 64-byte `R||S` form. Keys that are encryption-only, on another curve, or not valid points are skipped.
+- Signing keys: `OAUTH_JWKS_URL` if set, else the `jwks_uri` from the issuer's metadata (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`; the document's `issuer` must equal `OAUTH_ISSUER_URL`), else `<issuer>/.well-known/jwks.json`. Every fetched document is capped at 1 MiB.
+- Machine-to-machine tokens (OAuth Client Credentials extension) and Enterprise-Managed Authorization tokens are ordinary audience-restricted JWTs, so this validator accepts them with no extra setup.
 - Required claim: `exp` (missing `exp` is rejected; expired tokens rejected)
-- `iss` must match `OAUTH_ISSUER_URL`; `aud` must contain `OAUTH_AUDIENCE`
+- `iss` must match `OAUTH_ISSUER_URL`; `aud` must contain `OAUTH_AUDIENCE` (the server refuses to start with an issuer and no audience)
 - `nbf` and `iat` are honored when present (±60s clock-skew tolerance)
 - `jti` is checked against the revocation set when present
 - `sub`, `tenant_id`, `session_id` are optional; absent `sub` maps to `anonymous`, absent `tenant_id` maps to `default`
+
+**Challenges and discovery (MCP authorization spec):**
+- `GET /.well-known/oauth-protected-resource` (and `…/mcp`) publishes the RFC 9728 metadata: `resource`, `authorization_servers` (our issuer), `scopes_supported` (from `REQUIRED_SCOPES`), `bearer_methods_supported: ["header"]`. Public by design. There is no authorization server metadata endpoint, because this server never issues tokens.
+- `401` carries `WWW-Authenticate: Bearer resource_metadata="…"` (plus `scope` when `REQUIRED_SCOPES` is set, plus `error="invalid_token"` when a token was sent and failed). The body is a generic `Unauthorized`; the reason goes to the audit log, never to the caller.
+- With `ENFORCE_SCOPES=true`, a `tools/call` request that names its tool in `Mcp-Name` and lacks the scope gets `403` with `error="insufficient_scope"` and the scopes to request. The transport rejects a header that differs from the body, so the header cannot be used to skip the check. The in-process tools/call gate remains the backstop for clients that send no headers.
+- Token passthrough is forbidden by the spec. `TestInboundTokenNeverReachesUpstreamCode` fails the build if any code outside `internal/auth` reads the inbound credential.
 
 **Why RS256, not HMAC (HS256):**
 
@@ -450,6 +458,19 @@ CORS is a **browser-only** control; backend-to-backend connectors (hosted MCP co
 - `CORS_STRICT=false` — permissive: reflect any `Origin` (legacy escape hatch).
 
 It never reflects the literal `*` together with credentials. The default is secure-by-default (fail-closed).
+
+### Origin validation on the MCP endpoint
+
+The MCP spec requires servers to validate `Origin`. On `/mcp` and `/mcp/` (`originGuard` in `internal/server/server.go`), a request whose `Origin` header is present and not allowed gets `403 Forbidden` before auth runs:
+
+| `Origin` | Result |
+|---|---|
+| Absent (non-browser clients) | Allowed |
+| Listed in `ALLOWED_ORIGINS`, or `*` listed | Allowed |
+| Same host as the request `Host` | Allowed |
+| Anything else, including `null` | 403 |
+
+With `CORS_STRICT=false` and an empty `ALLOWED_ORIGINS` (the legacy permissive mode), any `Origin` is allowed. That mode deviates from the spec. `/health/*`, `/metrics` and admin routes are not covered. The SDK's loopback `Host` check (DNS rebinding) stays on.
 
 ### Pre-Auth Per-IP Rate Limit
 

@@ -16,16 +16,16 @@ import (
 )
 
 type searchAndScrapeInput struct {
-	Query              string `json:"query" jsonschema:"The research question or topic to search and extract content for. Use natural language or keyword-rich queries.,required"`
-	NumResults         int    `json:"num_results,omitempty" jsonschema:"Number of readable sources to deliver (1-10, default 3). The search asks for 3 extra results. A page that fails or has no text is replaced by the next result. More sources = slower but more comprehensive."`
-	IncludeSources     *bool  `json:"include_sources,omitempty" jsonschema:"Include per-source content and quality scores in response (default: true). Set false to reduce response size."`
-	Deduplicate        *bool  `json:"deduplicate,omitempty" jsonschema:"Remove duplicate paragraphs across sources (default: true). Disable only if exact repetition matters."`
+	Query              string `json:"query" jsonschema:"Research question or topic; natural language or keywords.,required"`
+	NumResults         int    `json:"num_results,omitempty" jsonschema:"Readable sources to deliver (1-10, default 3). 3 extra are searched; failed pages are replaced by the next result."`
+	IncludeSources     *bool  `json:"include_sources,omitempty" jsonschema:"Include per-source content and scores (default true); false shrinks the response."`
+	Deduplicate        *bool  `json:"deduplicate,omitempty" jsonschema:"Remove duplicate paragraphs across sources (default true)."`
 	MaxLengthPerSource int    `json:"max_length_per_source,omitempty" jsonschema:"Max content bytes extracted per source (default: 50000)."`
 	TotalMaxLength     int    `json:"total_max_length,omitempty" jsonschema:"Max total bytes for combined output (default: 300000). Reduce for faster, more concise results."`
-	FilterByQuery      *bool  `json:"filter_by_query,omitempty" jsonschema:"Remove sources with low relevance to the query. Default: false, EXCEPT when claim is set, where it defaults to true — a claim call is asking for evidence about one specific statement, not general search breadth, so an irrelevant source's spurious claimSignal is a false positive. Pass explicitly to override either default."`
+	FilterByQuery      *bool  `json:"filter_by_query,omitempty" jsonschema:"Drop low-relevance sources. Default false, except true when claim is set (an irrelevant source's claimSignal is a false positive). Pass explicitly to override."`
 	Provider           string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
-	SessionID          string `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. All scraped sources are automatically recorded for recovery after context loss."`
-	Claim              string `json:"claim,omitempty" jsonschema:"Optional claim to evaluate against each source. When set, each source gains keySentences (the most claim-relevant sentences) and a claimSignal (the single strongest). The server surfaces evidence only — it never decides supports/contradicts; you make that call."`
+	SessionID          string `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; scraped sources are recorded there."`
+	Claim              string `json:"claim,omitempty" jsonschema:"Claim to evaluate against each source. Each source gains keySentences and a claimSignal (strongest). Evidence only; you decide supports/contradicts."`
 }
 
 func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
@@ -33,7 +33,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "search_and_scrape",
-		Description:  "Search the web and read the full content from the top results, all in one step. Combines content from multiple sources, removes duplicates, and scores each source for quality and relevance. Returns a status field (complete/partial/failed) and per-source quality scores. If some pages fail, scrapeFailures lists each with kind, retryable, and suggestedAction. A page that fails or has no text is replaced by the next search result (up to 3 extra), so status is complete when num_results readable sources came back. When you need the text of several results, call search_and_scrape instead of web_search followed by many scrape_page calls. Use web_search if you only need links, or scrape_page to read one specific URL you already have.",
+		Description:  "Search the web and read the full content of the top results in one step: merges sources, removes duplicates, scores each for quality and relevance. Returns status (complete/partial/failed) and per-source scores. Failed pages are listed in scrapeFailures (kind, retryable, suggestedAction) and replaced by the next result (up to 3 extra), so status is complete when num_results readable sources came back. Prefer this over web_search followed by many scrape_page calls when you need the text of several results. Use web_search for links only, scrape_page for one known URL.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: searchAndScrapeOutputSchema,
@@ -75,6 +75,13 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 		if errResult != nil {
 			return errResult, nil, nil
 		}
+
+		// Progress: one step for the search plus one per page in the first
+		// scrape wave. Silent unless the client sent a progressToken. Refill
+		// pages after a failure add no steps.
+		prog := newProgress(ctx, req, numResults+1)
+		defer prog.Close()
+		ctx = withProgress(ctx, prog)
 
 		// Brave LLM Context fast-path (#257): when the resolved provider implements
 		// ContextSearcher, attempt server-side context assembly first. A single API
@@ -167,6 +174,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 			auditToolCallQuery(ctx, deps, "search_and_scrape", time.Since(start), err, errCode, input.Query, nil)
 			return upstreamErrorResponse("search", err), nil, nil
 		}
+		prog.Step(fmt.Sprintf("search returned %d results", len(searchResults)))
 		// Routing decision describes the discovery search only (the scrape stage
 		// fetches user/result URLs directly, not through the Router).
 		rt := routingMeta(trace.Decision(), time.Since(start), false)
@@ -258,6 +266,19 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 
 		if includeSources {
 			output["sources"] = sources
+		}
+
+		// One hint for the batch, naming the first flagged site. Each flagged
+		// source carries its own paywallSuspected. These reads are anonymous, so
+		// the hint is the missing-login one.
+		for _, src := range sources {
+			if !src.PaywallSuspected {
+				continue
+			}
+			if hint := paywallHintForKind(deps, "", src.URL); hint != "" {
+				output["loginHint"] = hint
+			}
+			break
 		}
 
 		// Additive, content-only enrichments. Both derive purely from the
@@ -396,6 +417,9 @@ type sourceOutput struct {
 	// non-partial source's shape unchanged.
 	ExtractionQuality string `json:"extractionQuality,omitempty"`
 	WordCount         int    `json:"wordCount,omitempty"`
+	// PaywallSuspected mirrors scrape_page: a short page that is probably the
+	// free preview of a paywalled article (content.PaywallSuspected).
+	PaywallSuspected bool `json:"paywallSuspected,omitempty"`
 	// PublishedAt (#356) mirrors the originating search.SearchResult's date
 	// signal — set only by providers whose response carried one.
 	PublishedAt string `json:"publishedAt,omitempty"`
@@ -440,6 +464,7 @@ func parallelScrape(ctx context.Context, deps Dependencies, searchResults []sear
 		go func(idx int, sr search.SearchResult) {
 			defer wg.Done()
 			results[idx] = scrapeOne(ctx, deps, sr, maxLen)
+			progressFrom(ctx).Step("read " + sr.URL)
 		}(i, sr)
 	}
 	wg.Wait()
@@ -581,6 +606,7 @@ func buildSourcesStructured(results []scrapeResult, query, claim string, filterB
 			WordCount:      r.wordCount,
 			PublishedAt:    r.publishedAt,
 		}
+		src.PaywallSuspected = content.PaywallSuspected(r.url, r.wordCount, r.structured.Signals())
 		if r.partial {
 			src.ExtractionQuality = "partial"
 		} else {

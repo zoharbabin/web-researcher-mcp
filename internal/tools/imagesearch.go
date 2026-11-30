@@ -44,16 +44,16 @@ func manyImageFiltersWarning(params search.ImageSearchParams, providerUsed strin
 }
 
 type imageSearchInput struct {
-	Query         string `json:"query" jsonschema:"Descriptive search query for images (e.g. 'golden retriever puppy playing fetch'). More descriptive = better results.,required"`
-	NumResults    int    `json:"num_results,omitempty" jsonschema:"Number of image results (1-200, default: 5). Brave returns up to 200; Google up to 10."`
+	Query         string `json:"query" jsonschema:"Descriptive image query (e.g. 'golden retriever puppy playing fetch').,required"`
+	NumResults    int    `json:"num_results,omitempty" jsonschema:"Number of images (1-200, default 5). Brave up to 200, Google 10."`
 	Size          string `json:"size,omitempty" jsonschema:"Filter by image size. Google/SearchAPI only — Brave ignores it."`
 	Type          string `json:"type,omitempty" jsonschema:"Filter by image type. Google/SearchAPI only — Brave ignores it."`
-	ColorType     string `json:"color_type,omitempty" jsonschema:"Filter by color mode (trans = transparent background). Google/SearchAPI only — Brave ignores it."`
+	ColorType     string `json:"color_type,omitempty" jsonschema:"Color mode (trans = transparent). Google/SearchAPI only; Brave ignores it."`
 	DominantColor string `json:"dominant_color,omitempty" jsonschema:"Filter by dominant color. Google/SearchAPI only — Brave ignores it."`
 	FileType      string `json:"file_type,omitempty" jsonschema:"Filter by file format. Google/SearchAPI only — Brave ignores it."`
-	Safe          string `json:"safe,omitempty" jsonschema:"SafeSearch level. Default: medium. On Brave images only off and strict apply (any non-off maps to strict)."`
-	Country       string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave, Google and degoog (region)."`
-	Language      string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave (search_lang), Google (lr) and degoog (lang)."`
+	Safe          string `json:"safe,omitempty" jsonschema:"SafeSearch, default medium. Brave images: only off and strict apply (non-off = strict)."`
+	Country       string `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. 'us'). Brave, Google, degoog."`
+	Language      string `json:"language,omitempty" jsonschema:"Language code (e.g. 'en', 'de'). Brave, Google, degoog."`
 	Provider      string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
 }
 
@@ -68,7 +68,7 @@ func registerImageSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "image_search",
-		Description:  "Find images on the web matching your description. Filter by size, type (photo, clipart, line art, etc.), dominant color, or file format (Google/SearchAPI), and localize by country/language. Returns up to 200 image links per search on Brave (up to 10 on Google). Best for finding visual references or assets — use web_search if you need text content from pages that contain images. Results stay fresh for 30 minutes.",
+		Description:  "Find images matching a description. Filter by size, type (photo, clipart, line art, ...), dominant color or file format (Google/SearchAPI); localize by country/language. Up to 200 links per search on Brave, 10 on Google. For text content from pages that contain images, use web_search. Fresh for 30 minutes.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: imageSearchOutputSchema,

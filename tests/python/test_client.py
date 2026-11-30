@@ -11,6 +11,7 @@ Run with:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import socket
@@ -200,8 +201,22 @@ def _make_mcp_text_content(data: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+_STATELESS_VERSION = "2026-07-28"
+
+# Mock server modes (set via MockMCPServer(mode=...)):
+#   "legacy"               server/discover is unknown (-32601); initialize + session id
+#   "stateless"            speaks 2026-07-28: discover, _meta + headers, no session
+#   "discover_http_error"  server/discover answers HTTP 500; the rest is legacy
+#   "discover_unsupported" server/discover lists only old versions; the rest is legacy
+_STATELESS_MODES = ("stateless",)
+
+
 class _MockMCPHandler(BaseHTTPRequestHandler):
-    """HTTP request handler that simulates the MCP Streamable HTTP transport."""
+    """HTTP request handler that simulates the MCP Streamable HTTP transport.
+
+    Behavior follows ``self.server.mode``. Every POST is recorded in
+    ``self.server.requests`` as ``{"method", "headers" (lower-cased), "body"}``.
+    """
 
     # Suppress request log spam in test output.
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: D102
@@ -222,6 +237,14 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
             self._send_json(400, {"error": "bad json"})
             return
 
+        self.server.requests.append(  # type: ignore[attr-defined]
+            {
+                "method": req.get("method", ""),
+                "headers": {k.lower(): v for k, v in self.headers.items()},
+                "body": req,
+            }
+        )
+
         # Notifications (no "id" field): return 202 with empty body.
         if "id" not in req:
             self.send_response(202)
@@ -231,8 +254,16 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
 
         method: str = req.get("method", "")
         req_id = req.get("id")
+        mode: str = self.server.mode  # type: ignore[attr-defined]
 
-        if method == "initialize":
+        if method == "server/discover" and mode != "legacy":
+            self._handle_discover(req_id, mode)
+            return
+
+        if mode in _STATELESS_MODES and self._reject_version(req_id):
+            return
+
+        if method == "initialize" and mode not in _STATELESS_MODES:
             resp = {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -276,6 +307,43 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
                 "error": {"code": -32601, "message": f"Method not found: {method}"},
             }
             self._send_json(200, resp)
+
+    def _handle_discover(self, req_id: Any, mode: str) -> None:
+        if mode == "discover_http_error":
+            self._send_text(500, "boom")
+            return
+        versions = ["2025-06-18"] if mode == "discover_unsupported" else [_STATELESS_VERSION]
+        self._send_json(200, {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "supportedVersions": versions,
+                "capabilities": {},
+                "serverInfo": {"name": "test", "version": "test"},
+                "resultType": "complete",
+                "ttlMs": 0,
+                "cacheScope": "none",
+            },
+        })
+
+    def _reject_version(self, req_id: Any) -> bool:
+        """Answer -32022 (HTTP 400) for an unsupported version. Return True if rejected."""
+        srv: Any = self.server
+        requested = self.headers.get("MCP-Protocol-Version", "")
+        if srv.rejected < srv.reject_first:
+            srv.rejected += 1
+        elif requested == _STATELESS_VERSION:
+            return False
+        self._send_json(400, {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {
+                "code": -32022,
+                "message": "unsupported protocol version",
+                "data": {"supported": srv.reject_supported, "requested": requested},
+            },
+        })
+        return True
 
     def _handle_tool_call(self, req_id: Any, params: dict[str, Any]) -> None:
         tool_name: str = params.get("name", "")
@@ -350,6 +418,12 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
         data: dict[str, Any],
         extra_headers: dict[str, str] | None = None,
     ) -> None:
+        if self.server.mode in _STATELESS_MODES:  # type: ignore[attr-defined]
+            result = data.get("result")
+            if isinstance(result, dict):
+                result.setdefault("resultType", self.server.result_type)  # type: ignore[attr-defined]
+            # A 2026-07-28 server ignores sessions; send one to prove the client does too.
+            extra_headers = {"Mcp-Session-Id": "must-be-ignored", **(extra_headers or {})}
         raw = json.dumps(data).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -372,16 +446,30 @@ class _MockMCPHandler(BaseHTTPRequestHandler):
 class MockMCPServer:
     """Runs _MockMCPHandler in a background daemon thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, mode: str = "legacy") -> None:
         self._server: HTTPServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
+        self.mode = mode
+        # Stateless mode knobs: answer the first N non-discover requests with
+        # -32022, and the resultType added to every result.
+        self.reject_first = 0
+        self.reject_supported: list[str] = [_STATELESS_VERSION]
+        self.result_type = "complete"
+        self.requests: list[dict[str, Any]] = []
 
     def start(self) -> None:
         self._server = HTTPServer(("127.0.0.1", 0), _MockMCPHandler)
+        self._server.mode = self.mode  # type: ignore[attr-defined]
+        self._server.reject_first = self.reject_first  # type: ignore[attr-defined]
+        self._server.rejected = 0  # type: ignore[attr-defined]
+        self._server.reject_supported = self.reject_supported  # type: ignore[attr-defined]
+        self._server.result_type = self.result_type  # type: ignore[attr-defined]
+        self._server.requests = self.requests  # type: ignore[attr-defined]
         self.port = self._server.server_address[1]
         self._thread = threading.Thread(
             target=self._server.serve_forever,
+            kwargs={"poll_interval": 0.02},  # fast shutdown: tests start many servers
             daemon=True,
             name="mock-mcp-server",
         )
@@ -893,6 +981,260 @@ class TestWebResearcherClientAsync(unittest.TestCase):
 
         delta = asyncio.run(_run())
         self.assertGreater(delta, 0)
+
+
+# ---------------------------------------------------------------------------
+# Stateless (MCP 2026-07-28) mode and legacy fallback
+# ---------------------------------------------------------------------------
+
+_META = "io.modelcontextprotocol/"
+
+
+@contextlib.contextmanager
+def _serve(mode: str, **knobs: Any):
+    """Run a MockMCPServer in *mode*; *knobs* set its attributes before start."""
+    server = MockMCPServer(mode=mode)
+    for key, value in knobs.items():
+        setattr(server, key, value)
+    server.start()
+    try:
+        yield server
+    finally:
+        server.stop()
+
+
+def _methods(server: MockMCPServer) -> list[str]:
+    return [r["method"] for r in server.requests]
+
+
+def _calls(server: MockMCPServer, method: str) -> list[dict[str, Any]]:
+    return [r for r in server.requests if r["method"] == method]
+
+
+class TestStatelessMode(unittest.TestCase):
+    """Client against a mock that speaks 2026-07-28 (no initialize, no session)."""
+
+    def test_discover_selects_stateless_without_handshake(self) -> None:
+        async def _run() -> tuple[Any, Any]:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    return client._protocol_version, _methods(srv)
+
+        version, methods = asyncio.run(_run())
+        self.assertEqual(version, "2026-07-28")
+        self.assertEqual(methods, ["server/discover", "tools/list"])
+
+    def test_every_request_has_headers_and_meta(self) -> None:
+        async def _run() -> list[dict[str, Any]]:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    await client.web_search("q")
+                    return list(srv.requests)
+
+        requests = asyncio.run(_run())
+        self.assertEqual(
+            [r["method"] for r in requests], ["server/discover", "tools/list", "tools/call"]
+        )
+        for r in requests:
+            self.assertEqual(r["headers"].get("mcp-protocol-version"), "2026-07-28")
+            self.assertEqual(r["headers"].get("mcp-method"), r["method"])
+            meta = r["body"]["params"]["_meta"]
+            self.assertEqual(meta[_META + "protocolVersion"], "2026-07-28")
+            self.assertEqual(meta[_META + "clientCapabilities"], {})
+            self.assertEqual(meta[_META + "clientInfo"]["name"], "web-researcher-mcp-python")
+            self.assertIn("version", meta[_META + "clientInfo"])
+        call = requests[2]
+        self.assertEqual(call["headers"].get("mcp-name"), "web_search")
+        self.assertEqual(call["body"]["params"]["name"], "web_search")
+        self.assertEqual(call["body"]["params"]["arguments"]["query"], "q")
+        self.assertNotIn("mcp-name", requests[1]["headers"])
+
+    def test_mcp_name_for_resources_and_prompts(self) -> None:
+        async def _run() -> list[dict[str, Any]]:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    for method, params in (
+                        ("resources/read", {"uri": "research://artifact/abc"}),
+                        ("prompts/get", {"name": "company-recon"}),
+                    ):
+                        with self.assertRaises(MCPError):  # the mock has no such method
+                            await client._request(method, params)
+                    return list(srv.requests)
+
+        requests = {r["method"]: r for r in asyncio.run(_run())}
+        self.assertEqual(
+            requests["resources/read"]["headers"]["mcp-name"], "research://artifact/abc"
+        )
+        self.assertEqual(requests["prompts/get"]["headers"]["mcp-name"], "company-recon")
+
+    def test_no_session_id_sent_or_stored(self) -> None:
+        async def _run() -> tuple[Any, list[dict[str, Any]]]:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    await client.list_tools()
+                    return client._session_id, list(srv.requests)
+
+        session_id, requests = asyncio.run(_run())
+        self.assertIsNone(session_id)  # the mock sends Mcp-Session-Id; the client ignores it
+        for r in requests:
+            self.assertNotIn("mcp-session-id", r["headers"])
+
+    def test_typed_tool_result(self) -> None:
+        async def _run() -> SearchResponse:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    return await client.web_search("CRISPR applications")
+
+        result = asyncio.run(_run())
+        self.assertIsInstance(result, SearchResponse)
+        self.assertEqual(result.resultCount, 1)
+
+    def test_tool_error_still_raises(self) -> None:
+        async def _run() -> None:
+            with _serve("stateless") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.call("web_search", query="q", _force_error=True)
+
+        with self.assertRaises(MCPError) as ctx:
+            asyncio.run(_run())
+        self.assertIn("forced test error", str(ctx.exception))
+
+    def test_unsupported_version_retries_once(self) -> None:
+        async def _run() -> tuple[Any, list[dict[str, Any]]]:
+            with _serve("stateless", reject_first=1) as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    tools = await client.list_tools()
+                    return tools, _calls(srv, "tools/list")
+
+        tools, attempts = asyncio.run(_run())
+        self.assertEqual(tools[0]["name"], "web_search")
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(
+            attempts[1]["body"]["params"]["_meta"][_META + "protocolVersion"], "2026-07-28"
+        )
+
+    def test_unsupported_version_retry_picks_known_version_from_list(self) -> None:
+        # The server lists a version the client does not know plus one it does.
+        async def _run() -> list[str]:
+            with _serve(
+                "stateless", reject_first=1, reject_supported=["2099-01-01", "2026-07-28"]
+            ) as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    return [
+                        r["headers"]["mcp-protocol-version"] for r in _calls(srv, "tools/list")
+                    ]
+
+        self.assertEqual(asyncio.run(_run()), ["2026-07-28", "2026-07-28"])
+
+    def test_unsupported_version_without_known_version_raises(self) -> None:
+        attempts: list[dict[str, Any]] = []
+
+        async def _run() -> None:
+            with _serve("stateless", reject_first=1, reject_supported=["2099-01-01"]) as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    try:
+                        await client.list_tools()
+                    finally:
+                        attempts.extend(_calls(srv, "tools/list"))
+
+        with self.assertRaises(MCPError) as ctx:
+            asyncio.run(_run())
+        self.assertEqual(ctx.exception.code, "-32022")
+        self.assertEqual(len(attempts), 1)  # no retry without a usable version
+
+    def test_unsupported_version_is_retried_only_once(self) -> None:
+        attempts: list[dict[str, Any]] = []
+
+        async def _run() -> None:
+            with _serve("stateless", reject_first=2) as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    try:
+                        await client.list_tools()
+                    finally:
+                        attempts.extend(_calls(srv, "tools/list"))
+
+        with self.assertRaises(MCPError) as ctx:
+            asyncio.run(_run())
+        self.assertEqual(ctx.exception.code, "-32022")
+        self.assertEqual(len(attempts), 2)
+
+    def test_input_required_raises_clear_error(self) -> None:
+        async def _run() -> None:
+            with _serve("stateless", result_type="input_required") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.web_search("q")
+
+        with self.assertRaises(MCPError) as ctx:
+            asyncio.run(_run())
+        self.assertEqual(ctx.exception.code, "input_required")
+        self.assertIn("not supported", str(ctx.exception))
+
+    def test_sync_client_uses_stateless_mode(self) -> None:
+        with _serve("stateless") as srv:
+            with SyncWebResearcherClient(port=srv.port, timeout=10.0) as client:
+                tools = client.list_tools()
+                version = client._async_client._protocol_version
+        self.assertEqual(tools[0]["name"], "web_search")
+        self.assertEqual(version, "2026-07-28")
+
+
+class TestLegacyFallback(unittest.TestCase):
+    """Client falls back to the initialize handshake when discover fails."""
+
+    def _assert_legacy_session(self, srv: MockMCPServer, client: WebResearcherClient) -> None:
+        self.assertIsNone(client._protocol_version)
+        self.assertEqual(client._session_id, "test-session-123")
+        self.assertEqual(
+            _methods(srv),
+            ["server/discover", "initialize", "notifications/initialized", "tools/list"],
+        )
+        last = srv.requests[-1]
+        self.assertEqual(last["headers"].get("mcp-session-id"), "test-session-123")
+        self.assertNotIn("mcp-method", last["headers"])
+        self.assertNotIn("mcp-protocol-version", last["headers"])
+        self.assertNotIn("_meta", last["body"].get("params", {}))
+        init = srv.requests[1]["body"]["params"]
+        self.assertEqual(init["protocolVersion"], "2025-06-18")
+        self.assertNotIn("_meta", init)
+
+    def test_legacy_server_without_discover(self) -> None:
+        async def _run() -> None:
+            with _serve("legacy") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    self._assert_legacy_session(srv, client)
+
+        asyncio.run(_run())
+
+    def test_discover_http_error_falls_back(self) -> None:
+        async def _run() -> None:
+            with _serve("discover_http_error") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    self._assert_legacy_session(srv, client)
+
+        asyncio.run(_run())
+
+    def test_discover_without_supported_version_falls_back(self) -> None:
+        async def _run() -> None:
+            with _serve("discover_unsupported") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    await client.list_tools()
+                    self._assert_legacy_session(srv, client)
+
+        asyncio.run(_run())
+
+    def test_legacy_tool_call_still_typed(self) -> None:
+        async def _run() -> SearchResponse:
+            with _serve("legacy") as srv:
+                async with WebResearcherClient(port=srv.port, timeout=10.0) as client:
+                    return await client.web_search("CRISPR applications")
+
+        self.assertIsInstance(asyncio.run(_run()), SearchResponse)
 
 
 # ---------------------------------------------------------------------------

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/resources"
 )
 
 // Large tool payloads (a full raw scrape, a search_and_scrape over many pages, a
@@ -31,7 +33,7 @@ import (
 
 // artifactURIScheme/Prefix define the resource URI namespace for linked payloads.
 const (
-	artifactURIPrefix = "research://artifact/"
+	artifactURIPrefix = resources.ArtifactURIPrefix
 	// artifactURITemplate is the RFC 6570 template registered with the SDK.
 	artifactURITemplate = "research://artifact/{id}"
 	// artifactTTL bounds how long a linked payload remains fetchable. Long enough
@@ -193,12 +195,13 @@ func registerArtifactResource(srv *mcp.Server, deps Dependencies) {
 	}, func(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		id := strings.TrimPrefix(req.Params.URI, artifactURIPrefix)
 		if id == "" || strings.Contains(id, "/") {
-			return nil, fmt.Errorf("invalid artifact URI: %s", req.Params.URI)
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
 		}
 		body, ok := deps.Cache.Get(ctx, artifactCacheKey(id))
 		if !ok {
-			// Expired or never existed. Mirror the SDK's not-found shape.
-			return nil, fmt.Errorf("artifact not found (it may have expired): %s", req.Params.URI)
+			// Expired or never existed: JSON-RPC -32602 with data.uri, as the
+			// 2026-07-28 spec requires for a missing resource.
+			return nil, mcp.ResourceNotFoundError(req.Params.URI)
 		}
 		return &mcp.ReadResourceResult{
 			Contents: []*mcp.ResourceContents{

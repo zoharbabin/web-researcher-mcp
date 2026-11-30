@@ -124,12 +124,13 @@ OAUTH_AUDIENCE=https://api.example.com \
 When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively and does not read STDIO; when `PORT` is unset it runs STDIO exclusively. The two transports are mutually exclusive, so a container started with `PORT` set but no stdin attached (`docker run -p ... -e PORT=...`) stays up serving HTTP.
 
 **Endpoints:**
-- `/mcp/` — Streamable HTTP MCP endpoint (handles POST and streaming)
+- `/mcp` — Streamable HTTP MCP endpoint (POST only). `/mcp/` is accepted too, so older client configs keep working
 - `GET /health/live` — Liveness probe (always 200, `ok`; a degraded-but-alive process must not be killed)
 - `GET /health/ready` — Readiness probe. When multi-provider routing is configured, returns `503` (with the health snapshot JSON) **only when every provider's circuit breaker is open** — the pod cannot serve any query and should be pulled from the load balancer; `200` otherwise (`healthy` or `degraded`, since fallback providers still serve). With no routing (single-provider / zero-config), it is a static `200 ready` — there is no breaker ladder to gate on and the process is ready by construction.
 - `GET /metrics` — Prometheus metrics
 - `GET /dashboard` — read-only operator dashboard (HTML); its data endpoint `GET /dashboard/data` is admin-gated. Both are registered only when `ADMIN_API_KEY` is set. See [Operator Dashboard](#operator-dashboard-http-mode)
-- `GET /.well-known/oauth-authorization-server` — OAuth metadata
+- `GET /mcp/server-card` — MCP Server Card (extension `io.modelcontextprotocol/server-card`, Beta): public JSON with the server's name, version and, when `PUBLIC_URL` is set, its streamable-http remote. Served as `application/mcp-server-card+json` with an `ETag` and open CORS. Lists no tools. Reachable without a token
+- `GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` — OAuth protected resource metadata (RFC 9728): the authorization server clients must use. Public, served only when `OAUTH_ISSUER_URL` is set. This server is a resource server; it does not issue tokens
 
 ### Transport Mode Differences
 
@@ -149,7 +150,7 @@ When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively 
 
 ### Connecting an AI client to a remote HTTP endpoint
 
-Once you have a server running with `PORT` set (locally or in the cloud), point your MCP client at the `/mcp/` endpoint. The path is the same regardless of host.
+Once you have a server running with `PORT` set (locally or in the cloud), point your MCP client at the `/mcp` endpoint (`/mcp/` also works). The path is the same regardless of host.
 
 **Claude Code** (`~/.claude.json`):
 
@@ -158,7 +159,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "mcpServers": {
     "web-researcher-remote": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
@@ -171,7 +172,7 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "servers": {
     "web-researcher": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
@@ -184,13 +185,13 @@ Once you have a server running with `PORT` set (locally or in the cloud), point 
   "mcpServers": {
     "web-researcher": {
       "type": "http",
-      "url": "https://your-server.example.com/mcp/"
+      "url": "https://your-server.example.com/mcp"
     }
   }
 }
 ```
 
-When OAuth is enabled (`OAUTH_ISSUER_URL` set), the client must present a valid Bearer token on each request. When OAuth is not configured, the endpoint is open to any request — restrict access via firewall or reverse-proxy auth if needed.
+When OAuth is enabled (`OAUTH_ISSUER_URL` set), the client must present a valid Bearer token on each request. A missing or bad token gets `401` with `WWW-Authenticate: Bearer resource_metadata="…"` pointing at the metadata document, so spec-following clients can find the authorization server. With `ENFORCE_SCOPES=true`, a token that lacks the needed scope gets `403` with `error="insufficient_scope"` and the scopes to request (for clients that send the `Mcp-Name` header; older clients get the same denial as a tool error). When OAuth is not configured, the endpoint is open to any request — restrict access via firewall or reverse-proxy auth if needed.
 
 ---
 
@@ -440,6 +441,8 @@ Each structured-domain provider gets an independent circuit breaker and uses the
 | `RESEARCH_PANEL_DEFAULT_MODELS` | Comma-separated `<provider>/<model-id>` list that replaces the auto-detected panel | — |
 | `RESEARCH_PANEL_MAX_MODELS` | Cap on default panel size | `3` |
 | `RESEARCH_PANEL_PRICE_TABLE_PATH` | JSON price table for cost estimates | — |
+| `RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD` | Ask the user to confirm (elicitation, multi round-trip) before a `research_panel` call whose pre-flight estimate is above this. Only clients that declare elicitation are asked. `0` = never ask | `0` |
+| `MRTR_STATE_KEY` | Secret that signs the `requestState` of multi round-trip requests. Empty uses a random per-process key, which fails when a retry reaches another pod, so set it on multi-pod HTTP. Never logged | random per process |
 | `RESEARCH_PANEL_MAX_CALL_COST_USD` | Reject a call whose pre-flight estimate exceeds this. `0` = no cap | `0` |
 | `RESEARCH_PANEL_MAX_DAILY_COST_USD` | Per-tenant spend cap over a rolling 24h window. `0` = no cap | `0` |
 | `RESEARCH_PANEL_DRY_RUN` | Return the cost estimate and call no model | `false` |
@@ -482,7 +485,11 @@ When no explicit routing is configured for an operation, the `default` list is u
 |----------|-------------|---------|
 | `PORT` | HTTP listen port (enables HTTP mode) | — (STDIO only) |
 | `OAUTH_ISSUER_URL` | JWT issuer URL | — |
-| `OAUTH_AUDIENCE` | Expected JWT audience | — |
+| `PUBLIC_URL` | Canonical public URL of the MCP endpoint (for example `https://mcp.example.com/mcp`), published as the remote in the Server Card. Empty falls back to `OAUTH_RESOURCE_URL`, then `OAUTH_AUDIENCE`, when those are `http(s)` URLs. With none, the card has no remote | — |
+| `OAUTH_AUDIENCE` | Expected JWT audience. **Required** when `OAUTH_ISSUER_URL` is set (startup fails otherwise). Use the canonical URL of this MCP server, for example `https://mcp.example.com/mcp` | — |
+| `OAUTH_JWKS_URL` | Where to fetch signing keys. Empty: discover `jwks_uri` from the issuer metadata, then fall back to `<issuer>/.well-known/jwks.json`. Accepts RS256, PS256 and ES256 keys | — |
+| `OAUTH_RESOURCE_URL` | Canonical public URL of the MCP endpoint, published as `resource` in the protected resource metadata and used to build the `resource_metadata` URL in `WWW-Authenticate` challenges. Set it when `OAUTH_AUDIENCE` is not an `https` URL | `OAUTH_AUDIENCE` |
+| `BIND_ADDR` | Interface the HTTP server listens on. Empty listens on all interfaces, which containers need. Set `127.0.0.1` when running locally: the MCP spec says a local server SHOULD bind only to localhost. Must be an IP address or `localhost` | all interfaces |
 | `ALLOWED_ORIGINS` | CORS origins (comma-separated). Browser-only; backend connectors and STDIO are unaffected | — (deny cross-origin by default; see `CORS_STRICT`) |
 | `CORS_STRICT` | When `true` (default), an empty `ALLOWED_ORIGINS` denies all cross-origin browser requests (fail-closed). When `false`, an empty `ALLOWED_ORIGINS` reflects any Origin (legacy permissive escape hatch). See [MIGRATION.md](MIGRATION.md) for the breaking change. | `true` |
 | `ENFORCE_SCOPES` | When `true`, a token that carries a `scope`/`scp` claim must include `tool:*`, `tool:<name>`, or the coarse `research` scope to invoke a tool. Tokens with no scope claim are still allowed (permissive; fail-closed only on present-but-insufficient scopes). | `false` |

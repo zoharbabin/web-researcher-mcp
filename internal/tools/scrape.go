@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -22,13 +23,13 @@ import (
 )
 
 type scrapePageInput struct {
-	URL       string `json:"url" jsonschema:"The HTTP/HTTPS URL to extract content from. Supports web pages, PDFs, DOCX, PPTX, YouTube video URLs, Hacker News item/user/list pages (news.ycombinator.com, read natively via the HN API), GitHub README/file/gist URLs (github.com repo root, /blob/ file, or gist.github.com, read natively via the GitHub API), and Bluesky posts and profiles (bsky.app).,required"`
-	Mode      string `json:"mode,omitempty" jsonschema:"Extraction depth (preview = first 5000 bytes, faster; raw = verbatim unsanitized bytes, see tool description before using). Default: full (cleaned readable text up to max_length)."`
-	MaxLength int    `json:"max_length,omitempty" jsonschema:"Maximum content length in bytes for this call (default: 30000; raw mode: 50000). Results are capped near 35,000 serialized chars, so a larger value can be cut earlier: maxLengthApplied then shows the cap used. When the result has nextOffset, the page was cut: call again with offset=nextOffset to read the next part. Reduce for faster responses when you only need a summary."`
-	Offset    int    `json:"offset,omitempty" jsonschema:"Byte position in the cleaned text where this call starts (default: 0). Use the nextOffset value of the previous result to read the next part of a long page, or an outline entry's offset to start at that section. Full mode only; not allowed with mode=preview or mode=raw."`
-	Query     string `json:"query,omitempty" jsonschema:"Words to look for in the page (full mode only, up to 500 characters). The result gets a matches list: the best-matching passages of the whole page, each with an offset. Call again with offset set to a match offset to read from there. Use it when you cannot name the section you need."`
-	SessionID string `json:"sessionId,omitempty" jsonschema:"Link this page to a sequential_search session. The URL and title are automatically recorded as a source for recovery after context loss."`
-	Anonymous bool   `json:"anonymous,omitempty" jsonschema:"Set true to read the page without your saved login (see site_login), as a signed-out visitor. Use it for public research so your account is not used. Default false: a saved login for the site is used automatically."`
+	URL       string `json:"url" jsonschema:"HTTP/HTTPS URL: web page, PDF, DOCX, PPTX, YouTube video, Hacker News item/user/list, GitHub repo root/blob/gist, or Bluesky post/profile.,required"`
+	Mode      string `json:"mode,omitempty" jsonschema:"preview = first 5000 bytes (fast); raw = verbatim unsanitized bytes (see tool description). Default full = cleaned text up to max_length."`
+	MaxLength int    `json:"max_length,omitempty" jsonschema:"Max content bytes (default 30000; raw 50000). Results cap near 35,000 serialized chars, so maxLengthApplied may show a lower cap. Continue with offset=nextOffset."`
+	Offset    int    `json:"offset,omitempty" jsonschema:"Start byte in the cleaned text (default 0): the previous nextOffset, or an outline entry's offset. Full mode only."`
+	Query     string `json:"query,omitempty" jsonschema:"Words to look for (full mode, up to 500 chars). Adds a matches list of best passages with offsets; pass a match offset to read from there. Use when you cannot name the section."`
+	SessionID string `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; the URL and title are recorded there."`
+	Anonymous bool   `json:"anonymous,omitempty" jsonschema:"true reads as a signed-out visitor, without your saved login (see site_login). Default false: a saved login is used automatically."`
 }
 
 // fullTextCap is the scrape cap for full mode. The whole cleaned page up to this
@@ -106,7 +107,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["mode"].Enum = scrapeModeEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "scrape_page",
-		Description:  "Read a single URL and get back its content — web pages (including JavaScript-heavy sites), PDFs, Word/PowerPoint files, YouTube transcripts, Hacker News item/user/list pages (read natively via the HN API), GitHub README/file/gist pages (read natively via the GitHub API), and Bluesky posts and profiles (bsky.app, read natively via the AT Protocol API) — picking the best extraction method automatically. Returns readable text plus a ready-to-use citation. Reach for this when you already have a URL and want what's on the page; use search_and_scrape to find and read in one step, or web_search when you only need links. When nextOffset is present, call again with offset=nextOffset to read the rest. Modes: full (default, cleaned text), preview (a fast first look), and raw (verbatim page bytes with no sanitization — only for inspecting source like JSON or HTML, and the bytes are untrusted, so never execute or render them). If the page is a peer-reviewed article that declares a DOI, that DOI is surfaced with its retraction/integrity status (evidence to check, not a verdict — you confirm the document's identity). Blocked pages, bot/JS-walls, dead links (404/410), and other failures return structured JSON (kind, retryable, suggestedAction) — a 404 is reported as a non-retryable not_found, a bot-wall as blocked. Results stay fresh for 1 hour. Signed-in pages (LinkedIn, etc.): call this tool directly on the URL. A login the user saved for the site with site_login, in this or an earlier session, is used automatically (cookies, or a saved browser profile that runs in a headless browser) and the result is marked authenticated and never cached. When the result has loginRequired=true (no saved login, or it expired), call site_login, then retry. When it has paywallSuspected=true, the text is probably only the free preview of a paywalled article: do not treat it as the full article, and if the user has a subscription, call site_login, then retry. Set anonymous=true to read as a signed-out visitor instead. A saved browser profile supports full and preview modes, not raw, and reads one page at a time per site.",
+		Description:  "Read one URL and get its content plus a ready citation: web pages (incl. JavaScript-heavy), PDF, Word/PowerPoint, YouTube transcripts, and Hacker News, GitHub (README/file/gist) and Bluesky pages read natively through their APIs. Picks the extraction method automatically. Use it when you already have a URL; use search_and_scrape to find and read in one step, web_search for links only. When nextOffset is present, call again with offset=nextOffset. Modes: full (default, cleaned text), preview (fast first look), raw (verbatim bytes, unsanitized, untrusted: never execute or render). A peer-reviewed page that declares a DOI gets that DOI with its retraction status (evidence, not a verdict). Failures return structured JSON (kind, retryable, suggestedAction); a 404 is non-retryable not_found, a bot-wall is blocked. Fresh for 1 hour. Signed-in pages (LinkedIn, etc.): call this directly; a login saved with site_login (this or an earlier session) is applied automatically, the result is marked authenticated and never cached. loginRequired=true: call site_login, then retry. paywallSuspected=true: the text is probably only a free preview, so do not treat it as the full article; if the user has a subscription, call site_login, then retry. anonymous=true reads as a signed-out visitor. A saved browser profile supports full and preview modes (not raw) and one page at a time per site.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: scrapePageOutputSchema,
@@ -418,12 +419,18 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 // scrapeCitation builds the citation for a scraped page. For an arXiv abs or
 // pdf URL, the page carries no reliable title or authors (a PDF has none), so
 // they come from the paper's record, found by its arXiv DOI, as in
-// paper_fulltext. lookupFailed is true when that record should have resolved
-// but did not. The caller then skips the cache write so a transient upstream
-// miss does not pin a bare citation for the cache lifetime.
+// paper_fulltext. Any other PDF with no author and no date takes the DOI
+// printed on its first page, when there is exactly one (#890). lookupFailed is
+// true when that record should have resolved but did not. The caller then skips
+// the cache write so a transient upstream miss does not pin a bare citation for
+// the cache lifetime.
 func scrapeCitation(ctx context.Context, deps Dependencies, pageURL string, result *scraper.ScrapeResult) (citation content.Citation, lookupFailed bool) {
 	title, author, date := result.Title, result.Author, result.PublishDate
-	if doi := arxivDOIFromURL(pageURL); doi != "" {
+	doi := arxivDOIFromURL(pageURL)
+	if doi == "" && result.ContentType == "pdf" && author == "" && date == "" {
+		doi = pdfFirstPageDOI(result.Content)
+	}
+	if doi != "" {
 		meta := lookupRecordByDOI(ctx, deps, doi)
 		if meta == nil {
 			lookupFailed = true
@@ -435,6 +442,28 @@ func scrapeCitation(ctx context.Context, deps Dependencies, pageURL string, resu
 		}
 	}
 	return content.ExtractCitation(pageURL, title, author, result.SiteName, date), lookupFailed
+}
+
+// pdfFirstPageDOI returns the one DOI printed on the first page of a PDF's
+// text, or "" when there are none or several distinct ones (a reference list
+// cannot say which DOI is the paper's own). The PDF text has no page markers, so
+// page 1 is the first detectScholarlyDOITopBytes, which holds one page of prose
+// and stops before the reference list of a short paper. Trailing punctuation is
+// trimmed and DOIs compare case-insensitively.
+func pdfFirstPageDOI(text string) string {
+	if strings.HasPrefix(text, "%PDF") {
+		return "" // raw mode returns the file bytes, not text
+	}
+	text = content.CutAt(text, detectScholarlyDOITopBytes)
+	found := ""
+	for _, m := range doiPattern.FindAllString(text, -1) {
+		d := strings.ToLower(strings.TrimRight(m, ".,;:)<>"))
+		if found != "" && d != found {
+			return ""
+		}
+		found = d
+	}
+	return found
 }
 
 // setScrapePage replaces the whole-page content in a full-mode envelope with

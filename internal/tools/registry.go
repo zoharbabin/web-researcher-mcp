@@ -147,6 +147,9 @@ type Dependencies struct {
 	// daily-spend tracker. nil ⇒ every guard is a no-op (cost tracking is
 	// entirely opt-in) — see PanelCostGuard's nil-safe methods.
 	ResearchPanelCost *PanelCostGuard
+	// MRTRSigner signs requestState for multi round-trip requests. Nil disables
+	// every feature that needs to ask the user mid-call (they proceed as before).
+	MRTRSigner *StateSigner
 	// Singleflight coalesces concurrent identical cache-miss requests into a
 	// single upstream call (#474), keyed tenant-scoped (coalesceKey) so two
 	// tenants' identical queries never dedup into the same in-flight result.

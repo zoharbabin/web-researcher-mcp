@@ -2,6 +2,8 @@
 
 When an AI assistant runs out of memory mid-research, what happens to the work it already did?
 
+These research sessions are explicit handles: a `sessionId` that the model passes as a tool argument. They are not MCP protocol sessions. MCP spec 2026-07-28 removed protocol sessions and recommends this handle pattern, so nothing here depends on a transport session or a sticky pod.
+
 This document explains the problem, how web-researcher-mcp solves it, and the design decisions behind the approach. Whether you're evaluating tools, building on this project, or just curious about LLM state management — this covers it.
 
 ---
@@ -287,4 +289,4 @@ Session configuration variables (`SESSION_TTL`, `SESSION_DATA_DIR`, `SESSION_MAX
 - [Voyager: An Open-Ended Embodied Agent with Large Language Models](https://arxiv.org/abs/2305.16291) — Wang et al., 2023 (NVIDIA). Persistent skill library surviving across sessions using an indexed store — parallels our session persistence architecture (description index for fast lookup, full content loaded on demand).
 - [Gorilla: Large Language Model Connected with Massive APIs](https://arxiv.org/abs/2305.15334) — Patil et al., 2023 (UC Berkeley). How retrieval augmentation improves LLM accuracy when calling external APIs — supporting our server-side source tracking over LLM self-reporting.
 - [Lost in the Middle](https://arxiv.org/abs/2307.03172) — Liu et al., 2023 (Stanford). Why LLMs retrieve information better from the start and end of long contexts — supporting our choice to keep recovery responses compact rather than dumping full history.
-- [MCP Specification — Session Management](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#session-management) — The Model Context Protocol's transport-level session lifecycle definition.
+- [MCP Specification 2026-07-28 — Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http) — The spec removed protocol-level sessions (`Mcp-Session-Id`) and recommends explicit, server-minted handles passed as tool arguments, which is what this document describes.

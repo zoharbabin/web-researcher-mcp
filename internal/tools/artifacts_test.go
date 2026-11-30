@@ -3,9 +3,11 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/cache"
@@ -127,9 +129,22 @@ func TestArtifact_MissReturnsError(t *testing.T) {
 	cs := connectTestClient(ctx, t, srv)
 	defer cs.Close()
 
-	_, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: artifactURIPrefix + "deadbeef"})
+	uri := artifactURIPrefix + "deadbeef"
+	_, err := cs.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
 	if err == nil {
 		t.Fatal("reading an unknown artifact should error")
+	}
+	// 2026-07-28: a missing resource is JSON-RPC -32602 (Invalid Params) with
+	// data.uri, never the retired -32002 and never an opaque internal error.
+	var rpcErr *jsonrpc.Error
+	if !errors.As(err, &rpcErr) {
+		t.Fatalf("error is %T (%v), want a JSON-RPC error", err, err)
+	}
+	if rpcErr.Code != -32602 {
+		t.Errorf("code = %d, want -32602", rpcErr.Code)
+	}
+	if !strings.Contains(string(rpcErr.Data), uri) {
+		t.Errorf("error data %s should carry the uri %q", rpcErr.Data, uri)
 	}
 }
 

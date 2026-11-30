@@ -17,12 +17,13 @@ import (
 
 // ContextDevProvider supplies web-search snippets, independently of Brave's ContextProvider capability.
 type ContextDevProvider struct {
-	apiKey string
-	deps   Deps
+	apiKey  string
+	baseURL string
+	deps    Deps
 }
 
 func NewContextDevProvider(apiKey string, deps Deps) *ContextDevProvider {
-	return &ContextDevProvider{apiKey: apiKey, deps: deps}
+	return &ContextDevProvider{apiKey: apiKey, baseURL: "https://api.context.dev", deps: deps}
 }
 
 func (c *ContextDevProvider) Name() string { return "context" }
@@ -69,7 +70,7 @@ func (c *ContextDevProvider) Web(ctx context.Context, params WebSearchParams) ([
 		if err != nil {
 			return errors.New("context: invalid search request")
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.context.dev/v1/web/search", bytes.NewReader(payload))
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/web/search", bytes.NewReader(payload))
 		if err != nil {
 			return errors.New("context: invalid search request")
 		}
@@ -124,10 +125,13 @@ func (c *ContextDevProvider) Web(ctx context.Context, params WebSearchParams) ([
 			return errors.New("context: incomplete or invalid search response")
 		}
 		results = make([]SearchResult, 0, len(data.Results))
-		for _, item := range data.Results[:min(len(data.Results), clamp(params.NumResults, 1, 100))] {
+		for _, item := range data.Results {
+			if len(results) == clamp(params.NumResults, 1, 100) {
+				break
+			}
 			u, err := url.Parse(item.URL)
 			if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || strings.TrimSpace(item.Title) == "" {
-				return errors.New("context: invalid source URL or title")
+				continue
 			}
 			snippet := ""
 			if h := item.Highlights; h != nil {
@@ -152,6 +156,9 @@ func (c *ContextDevProvider) Web(ctx context.Context, params WebSearchParams) ([
 				snippet = string(runes[:1000])
 			}
 			results = append(results, SearchResult{Title: item.Title, URL: item.URL, Snippet: snippet, DisplayLink: extractDisplayLink(item.URL)})
+		}
+		if len(data.Results) > 0 && len(results) == 0 {
+			return errors.New("context: no usable source URLs or titles")
 		}
 		return nil
 	})

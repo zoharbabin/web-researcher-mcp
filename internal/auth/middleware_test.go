@@ -246,9 +246,7 @@ func TestMiddlewareExpiredToken(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "token expired") {
-		t.Fatalf("expected 'token expired' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "token expired")
 }
 
 func TestMiddlewareWrongAudience(t *testing.T) {
@@ -273,9 +271,7 @@ func TestMiddlewareWrongAudience(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "audience mismatch") {
-		t.Fatalf("expected 'audience mismatch' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "audience mismatch")
 }
 
 func TestMiddlewareWrongIssuer(t *testing.T) {
@@ -299,9 +295,7 @@ func TestMiddlewareWrongIssuer(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "issuer mismatch") {
-		t.Fatalf("expected 'issuer mismatch' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "issuer mismatch")
 }
 
 func TestMiddlewareRevokedToken(t *testing.T) {
@@ -329,9 +323,7 @@ func TestMiddlewareRevokedToken(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "revoked") {
-		t.Fatalf("expected 'revoked' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "revoked")
 }
 
 func TestMiddlewareInvalidSignature(t *testing.T) {
@@ -355,9 +347,7 @@ func TestMiddlewareInvalidSignature(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "invalid signature") {
-		t.Fatalf("expected 'invalid signature' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "invalid signature")
 }
 
 func TestMiddlewareMalformedToken(t *testing.T) {
@@ -868,9 +858,7 @@ func TestMiddlewareRevocationViaStore(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 for store-backed revocation, got %d: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "revoked") {
-		t.Fatalf("expected 'revoked' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m2, rec, token, "revoked")
 }
 
 func TestMiddlewareMissingExpClaim(t *testing.T) {
@@ -895,9 +883,7 @@ func TestMiddlewareMissingExpClaim(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "missing exp") {
-		t.Fatalf("expected 'missing exp' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "missing exp")
 }
 
 func TestMiddlewareUnsupportedAlgorithm(t *testing.T) {
@@ -934,9 +920,7 @@ func TestMiddlewareUnsupportedAlgorithm(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", rec.Code)
 	}
-	if !strings.Contains(rec.Body.String(), "unsupported algorithm") {
-		t.Fatalf("expected 'unsupported algorithm' error, got: %s", rec.Body.String())
-	}
+	assertInvalidToken(t, m, rec, token, "unsupported algorithm")
 }
 
 // captureAuditor is a test Auditor that records every event it receives.
@@ -1040,5 +1024,23 @@ func TestWithIdentity(t *testing.T) {
 	// A fresh empty context defaults remain when nothing set.
 	if got := UserIDFromContext(context.Background()); got != "anonymous" {
 		t.Errorf("empty ctx user = %q, want anonymous", got)
+	}
+}
+
+// assertInvalidToken checks the 401 for a rejected token: a generic body (no
+// issuer, audience or other detail leaks to the caller), a Bearer challenge with
+// error="invalid_token", and, by validating the token directly, that it failed
+// for the intended reason.
+func assertInvalidToken(t *testing.T, m *Middleware, rec *httptest.ResponseRecorder, token, wantReason string) {
+	t.Helper()
+	if body := strings.TrimSpace(rec.Body.String()); body != "Unauthorized" {
+		t.Errorf("body = %q, want the generic %q (no validation detail for the client)", body, "Unauthorized")
+	}
+	if got := rec.Header().Get("WWW-Authenticate"); !strings.HasPrefix(got, "Bearer") || !strings.Contains(got, `error="invalid_token"`) {
+		t.Errorf("WWW-Authenticate = %q, want a Bearer challenge with error=\"invalid_token\"", got)
+	}
+	_, err := m.validateToken(token)
+	if err == nil || !strings.Contains(err.Error(), wantReason) {
+		t.Errorf("validateToken error = %v, want it to contain %q", err, wantReason)
 	}
 }

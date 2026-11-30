@@ -917,6 +917,32 @@ def _parse_sse(data: bytes) -> dict[str, Any]:
     return json.loads(last_data)
 
 
+# MCP revisions this client speaks without a session (no initialize handshake).
+# The highest one the server also supports wins.
+_STATELESS_VERSIONS: tuple[str, ...] = ("2026-07-28",)
+# Revision requested by the legacy initialize handshake.
+_LEGACY_VERSION = "2025-06-18"
+_CLIENT_INFO: dict[str, str] = {"name": "web-researcher-mcp-python", "version": "1.0"}
+_ERR_UNSUPPORTED_VERSION = -32022
+_META_PREFIX = "io.modelcontextprotocol/"
+
+
+class _UnsupportedVersionError(MCPError):
+    """JSON-RPC -32022: the server rejected the requested protocol version."""
+
+    def __init__(self, message: str, supported: list[Any]) -> None:
+        super().__init__(message, code=str(_ERR_UNSUPPORTED_VERSION))
+        self.supported = supported
+
+
+def _pick_version(supported: Any) -> Optional[str]:
+    """Return the highest stateless version in *supported* that this client knows."""
+    if not isinstance(supported, list):
+        return None
+    known = [v for v in supported if v in _STATELESS_VERSIONS]
+    return max(known) if known else None
+
+
 # ---------------------------------------------------------------------------
 # Async client
 # ---------------------------------------------------------------------------
@@ -950,6 +976,7 @@ class WebResearcherClient:
     ) -> None:
         self._timeout = timeout
         self._session_id: Optional[str] = None
+        self._protocol_version: Optional[str] = None  # set only in stateless mode
         self._request_id: int = 0
         self._started: bool = False
         self._server = None
@@ -976,7 +1003,11 @@ class WebResearcherClient:
         await self.stop()
 
     async def start(self) -> None:
-        """Start the subprocess (if managed) and send the MCP initialize handshake.
+        """Start the subprocess (if managed) and connect to the server.
+
+        Calls ``server/discover`` first. When the server supports MCP
+        2026-07-28, the client runs statelessly (no handshake, no session).
+        Otherwise it falls back to the ``initialize`` handshake.
 
         Idempotent: calling ``start()`` on an already-started client is a no-op.
         """
@@ -986,7 +1017,9 @@ class WebResearcherClient:
             self._port = await asyncio.to_thread(self._server.start)
         self._request_id = 0
         self._session_id = None
-        await self._initialize()
+        self._protocol_version = None
+        if not await self._discover():
+            await self._initialize()
         self._started = True
 
     async def stop(self) -> None:
@@ -1003,46 +1036,130 @@ class WebResearcherClient:
         self._request_id += 1
         return self._request_id
 
-    async def _http_post(self, body: dict[str, Any]) -> dict[str, Any]:
+    async def _http_post(
+        self,
+        body: dict[str, Any],
+        stateless_headers: Optional[dict[str, str]] = None,
+    ) -> dict[str, Any]:
+        """POST *body*. Passing *stateless_headers* selects stateless mode:
+        those headers are sent, no session id is sent or stored."""
         url = f"http://127.0.0.1:{self._port}/mcp/"
         raw = json.dumps(body).encode("utf-8")
         headers: dict[str, str] = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
         }
-        if self._session_id:
+        stateless = stateless_headers is not None
+        if stateless_headers is not None:
+            headers.update(stateless_headers)
+        elif self._session_id:
             headers["Mcp-Session-Id"] = self._session_id
 
         req = urllib.request.Request(url, data=raw, headers=headers, method="POST")
 
         def _do_request() -> tuple[dict[str, Any], Optional[str]]:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
-                resp_data: bytes = resp.read()
-                content_type: str = resp.headers.get("Content-Type", "")
-                session_hdr: Optional[str] = resp.headers.get("Mcp-Session-Id")
-                if "text/event-stream" in content_type:
-                    parsed = _parse_sse(resp_data)
-                else:
-                    parsed = json.loads(resp_data)
+            try:
+                with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+                    resp_data: bytes = resp.read()
+                    content_type: str = resp.headers.get("Content-Type", "")
+                    session_hdr: Optional[str] = resp.headers.get("Mcp-Session-Id")
+                    if "text/event-stream" in content_type:
+                        parsed = _parse_sse(resp_data)
+                    else:
+                        parsed = json.loads(resp_data)
+            except urllib.error.HTTPError as exc:
+                # A stateless server reports protocol errors such as -32022 as
+                # HTTP 400 with a JSON-RPC error body. Return that body.
+                if not stateless:
+                    raise
+                try:
+                    err_body = json.loads(exc.read())
+                except ValueError:
+                    raise exc from None
+                if not isinstance(err_body, dict) or "error" not in err_body:
+                    raise exc from None
+                return err_body, None
             return parsed, session_hdr
 
         parsed, session_hdr = await asyncio.to_thread(_do_request)
-        if session_hdr and self._session_id is None:
+        if session_hdr and self._session_id is None and not stateless:
             self._session_id = session_hdr
         return parsed
 
-    async def _request(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
+    def _stateless_headers(self, method: str, params: Optional[dict[str, Any]]) -> dict[str, str]:
+        headers = {
+            "MCP-Protocol-Version": str(self._protocol_version),
+            "Mcp-Method": method,
+        }
+        name_key = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}.get(method)
+        if name_key and params and params.get(name_key) is not None:
+            headers["Mcp-Name"] = str(params[name_key])
+        return headers
+
+    def _stateless_params(self, params: Optional[dict[str, Any]]) -> dict[str, Any]:
+        out = dict(params or {})
+        meta = dict(out.get("_meta") or {})
+        meta[_META_PREFIX + "protocolVersion"] = self._protocol_version
+        meta[_META_PREFIX + "clientCapabilities"] = {}
+        meta[_META_PREFIX + "clientInfo"] = dict(_CLIENT_INFO)
+        out["_meta"] = meta
+        return out
+
+    async def _rpc(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
+        """Send one JSON-RPC request in the current mode and return its result."""
         req_id = self._next_id()
         body: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
-        if params is not None:
-            body["params"] = params
-        resp = await self._http_post(body)
+        if self._protocol_version is not None:
+            body["params"] = self._stateless_params(params)
+            resp = await self._http_post(body, self._stateless_headers(method, params))
+        else:
+            if params is not None:
+                body["params"] = params
+            resp = await self._http_post(body)
         if "error" in resp:
             err = resp["error"]
             if isinstance(err, dict):
+                if err.get("code") == _ERR_UNSUPPORTED_VERSION:
+                    data = err.get("data")
+                    supported = data.get("supported") if isinstance(data, dict) else None
+                    raise _UnsupportedVersionError(
+                        str(err.get("message", err)),
+                        supported if isinstance(supported, list) else [],
+                    )
                 raise MCPError(str(err.get("message", err)), code=str(err.get("code", "")))
             raise MCPError(str(err))
-        return resp.get("result")
+        result = resp.get("result")
+        if isinstance(result, dict) and result.get("resultType") == "input_required":
+            raise MCPError(
+                f"Server returned resultType 'input_required' for {method}; "
+                "multi-round-trip input requests are not supported by this client",
+                code="input_required",
+            )
+        return result
+
+    async def _request(self, method: str, params: Optional[dict[str, Any]] = None) -> Any:
+        try:
+            return await self._rpc(method, params)
+        except _UnsupportedVersionError as exc:
+            # Stateless mode only: retry once with a version the server lists.
+            picked = _pick_version(exc.supported)
+            if self._protocol_version is None or picked is None:
+                raise
+            self._protocol_version = picked
+            return await self._rpc(method, params)
+
+    async def _discover(self) -> bool:
+        """Try stateless mode via server/discover. Return True when supported."""
+        self._protocol_version = max(_STATELESS_VERSIONS)
+        picked: Optional[str] = None
+        try:
+            result = await self._request("server/discover", {})
+            if isinstance(result, dict):
+                picked = _pick_version(result.get("supportedVersions"))
+        except Exception:  # noqa: BLE001 - any discover failure means legacy fallback
+            pass
+        self._protocol_version = picked
+        return picked is not None
 
     async def _notify(self, method: str, params: Optional[dict[str, Any]] = None) -> None:
         body: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
@@ -1079,9 +1196,9 @@ class WebResearcherClient:
                 # Negotiate the current MCP protocol revision the server speaks
                 # (unlocks the resource_link content type for large payloads).
                 # The go-sdk server negotiates down for older peers.
-                "protocolVersion": "2025-06-18",
+                "protocolVersion": _LEGACY_VERSION,
                 "capabilities": {},
-                "clientInfo": {"name": "web-researcher-mcp-python", "version": "1.0"},
+                "clientInfo": dict(_CLIENT_INFO),
             },
         )
         await self._notify("notifications/initialized")

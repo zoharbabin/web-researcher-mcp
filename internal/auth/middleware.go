@@ -3,6 +3,8 @@ package auth
 import (
 	"context"
 	"crypto"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
@@ -10,8 +12,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math/big"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -127,22 +131,39 @@ func (m *Middleware) Wrap(next http.Handler) http.Handler {
 		authHeader := r.Header.Get("Authorization")
 		if authHeader == "" {
 			m.auditFailure(r, "missing_authorization_header")
-			http.Error(w, "missing authorization header", http.StatusUnauthorized)
+			m.reject(w, http.StatusUnauthorized, "", m.config.RequiredScopes)
 			return
 		}
 
 		token := strings.TrimPrefix(authHeader, "Bearer ")
 		if token == authHeader {
 			m.auditFailure(r, "invalid_authorization_scheme")
-			http.Error(w, "invalid authorization scheme", http.StatusUnauthorized)
+			m.reject(w, http.StatusUnauthorized, "", m.config.RequiredScopes)
 			return
 		}
 
 		claims, err := m.validateToken(token)
 		if err != nil {
 			m.auditFailure(r, "invalid_token")
-			http.Error(w, "invalid token: "+err.Error(), http.StatusUnauthorized)
+			slog.Debug("access token rejected", "reason", err.Error()) // never the token itself
+			m.reject(w, http.StatusUnauthorized, "invalid_token", m.config.RequiredScopes)
 			return
+		}
+
+		// Scope check at the HTTP layer so the client gets a 403 with an
+		// insufficient_scope challenge (spec). The tool name comes from the
+		// Mcp-Name header, which the transport rejects if it differs from the
+		// request body (HeaderMismatch), so it cannot be used to dodge the
+		// check. The tools/call gate in main.go stays as the backstop for
+		// clients that send no headers (2025-11-25 and older).
+		if r.Header.Get("Mcp-Method") == "tools/call" {
+			if name := r.Header.Get("Mcp-Name"); name != "" {
+				if needed := m.scopesNeeded(claims.Scopes, name); len(needed) > 0 {
+					m.auditFailure(r, "insufficient_scope")
+					m.reject(w, http.StatusForbidden, "insufficient_scope", needed)
+					return
+				}
+			}
 		}
 
 		ctx := r.Context()
@@ -182,7 +203,7 @@ func (m *Middleware) validateToken(rawToken string) (*Claims, error) {
 		return nil, err
 	}
 
-	if err := m.verifySignature(header.Kid, parts); err != nil {
+	if err := m.verifySignature(header, parts); err != nil {
 		return nil, err
 	}
 
@@ -209,23 +230,33 @@ func (m *Middleware) parseAndVerifyHeader(encoded string) (*jwtHeader, error) {
 		return nil, fmt.Errorf("parse header: %w", err)
 	}
 
-	if header.Alg != "RS256" {
+	// Allow-list, never a deny-list: "none" and every HMAC algorithm fall
+	// through to the error, which defeats algorithm-confusion attacks.
+	switch header.Alg {
+	case algRS256, algPS256, algES256:
+	default:
 		return nil, fmt.Errorf("unsupported algorithm: %s", header.Alg)
 	}
 
 	return &header, nil
 }
 
-func (m *Middleware) verifySignature(kid string, parts []string) error {
-	key, err := m.jwksCache.getKey(kid)
+func (m *Middleware) verifySignature(header *jwtHeader, parts []string) error {
+	key, err := m.jwksCache.getKey(header.Kid)
 	if err != nil {
 		if fetchErr := m.fetchJWKS(); fetchErr != nil {
 			return fmt.Errorf("fetch JWKS: %w", fetchErr)
 		}
-		key, err = m.jwksCache.getKey(kid)
+		key, err = m.jwksCache.getKey(header.Kid)
 		if err != nil {
-			return fmt.Errorf("key not found: %s", kid)
+			return fmt.Errorf("key not found: %s", header.Kid)
 		}
+	}
+	// The key's type and any alg the JWKS pinned must agree with the token's
+	// alg. Without this a token could name a weaker algorithm than the key
+	// was published for.
+	if !key.allows(header.Alg) {
+		return fmt.Errorf("key %q cannot verify algorithm %s", header.Kid, header.Alg)
 	}
 
 	signature, err := base64URLDecode(parts[2])
@@ -234,7 +265,7 @@ func (m *Middleware) verifySignature(kid string, parts []string) error {
 	}
 
 	hash := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
-	if err := rsa.VerifyPKCS1v15(key, crypto.SHA256, hash[:], signature); err != nil {
+	if err := key.verify(header.Alg, hash[:], signature); err != nil {
 		return errors.New("invalid signature")
 	}
 
@@ -320,28 +351,103 @@ func (m *Middleware) refreshLoop(interval time.Duration) {
 	}
 }
 
-// fetchJWKS retrieves the JWKS document from the issuer's well-known endpoint.
-func (m *Middleware) fetchJWKS() error {
-	url := strings.TrimRight(m.config.IssuerURL, "/") + "/.well-known/jwks.json"
+// legacyJWKSPath is where earlier versions looked for keys. It stays as the
+// last-resort location when metadata discovery finds nothing.
+const legacyJWKSPath = "/.well-known/jwks.json"
 
-	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("build JWKS request: %w", err)
+// maxAuthDocBytes bounds every document fetched from the issuer.
+const maxAuthDocBytes = 1 << 20
+
+// discoveryURLs lists where the issuer's metadata may live: the RFC 8414 form
+// (well-known segment inserted before the issuer path), then the two forms
+// appended to the issuer, as OpenID Connect providers publish them.
+func discoveryURLs(issuer string) []string {
+	issuer = strings.TrimRight(issuer, "/")
+	u, err := url.Parse(issuer)
+	if err != nil || u.Host == "" {
+		return nil
 	}
+	root := u.Scheme + "://" + u.Host
+	urls := []string{root + "/.well-known/oauth-authorization-server" + u.Path}
+	if u.Path != "" {
+		urls = append(urls, issuer+"/.well-known/oauth-authorization-server")
+	}
+	return append(urls, issuer+"/.well-known/openid-configuration")
+}
 
+// getLimited GETs rawURL and returns the body (at most maxAuthDocBytes).
+func (m *Middleware) getLimited(rawURL string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(context.Background(), http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
 	resp, err := m.httpClient.Do(req)
 	if err != nil {
-		return fmt.Errorf("fetch JWKS: %w", err)
+		return nil, err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("JWKS endpoint returned %d", resp.StatusCode)
+		return nil, fmt.Errorf("status %d", resp.StatusCode)
 	}
+	return io.ReadAll(io.LimitReader(resp.Body, maxAuthDocBytes))
+}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20)) // 1MB limit
+// discoverJWKSURL finds jwks_uri in the issuer's metadata. A document is only
+// trusted when its "issuer" equals ours, which stops a look-alike metadata
+// document from pointing us at someone else's keys.
+func (m *Middleware) discoverJWKSURL() (string, error) {
+	want := strings.TrimRight(m.config.IssuerURL, "/")
+	var lastErr error
+	for _, u := range discoveryURLs(m.config.IssuerURL) {
+		body, err := m.getLimited(u)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		var meta struct {
+			Issuer  string `json:"issuer"`
+			JWKSURI string `json:"jwks_uri"`
+		}
+		if err := json.Unmarshal(body, &meta); err != nil {
+			lastErr = err
+			continue
+		}
+		if strings.TrimRight(meta.Issuer, "/") != want {
+			lastErr = fmt.Errorf("metadata at %s names issuer %q, want %q", u, meta.Issuer, want)
+			continue
+		}
+		ju, err := url.Parse(meta.JWKSURI)
+		if err != nil || (ju.Scheme != "https" && ju.Scheme != "http") || ju.Host == "" {
+			lastErr = fmt.Errorf("metadata at %s has no usable jwks_uri", u)
+			continue
+		}
+		return meta.JWKSURI, nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("no discovery URL")
+	}
+	return "", lastErr
+}
+
+// jwksLocation picks where to fetch keys from: the OAUTH_JWKS_URL override,
+// else the discovered jwks_uri, else the legacy path under the issuer.
+func (m *Middleware) jwksLocation() string {
+	if m.config.JWKSURL != "" {
+		return m.config.JWKSURL
+	}
+	u, err := m.discoverJWKSURL()
+	if err == nil {
+		return u
+	}
+	slog.Debug("jwks_uri discovery failed, using the legacy path", "reason", err.Error())
+	return strings.TrimRight(m.config.IssuerURL, "/") + legacyJWKSPath
+}
+
+// fetchJWKS loads the signing keys and replaces the cache.
+func (m *Middleware) fetchJWKS() error {
+	body, err := m.getLimited(m.jwksLocation())
 	if err != nil {
-		return fmt.Errorf("read JWKS body: %w", err)
+		return fmt.Errorf("fetch JWKS: %w", err)
 	}
 
 	var jwks jwksDocument
@@ -349,20 +455,17 @@ func (m *Middleware) fetchJWKS() error {
 		return fmt.Errorf("parse JWKS: %w", err)
 	}
 
-	keys := make(map[string]*rsa.PublicKey)
+	keys := make(map[string]*verifyKey)
 	for _, k := range jwks.Keys {
-		if k.Kty != "RSA" || k.Use != "sig" {
+		// "use" is optional in RFC 7517; a key meant for encryption is skipped.
+		if k.Use != "" && k.Use != "sig" {
 			continue
 		}
-		if k.Alg != "" && k.Alg != "RS256" {
-			continue
-		}
-
-		pubKey, err := parseRSAPublicKey(k)
+		vk, err := k.verifyKey()
 		if err != nil {
 			continue
 		}
-		keys[k.Kid] = pubKey
+		keys[k.Kid] = vk
 	}
 
 	m.jwksCache.setKeys(keys)
@@ -382,20 +485,102 @@ type jwksKey struct {
 	Alg string `json:"alg"`
 	N   string `json:"n"`
 	E   string `json:"e"`
+	Crv string `json:"crv"`
+	X   string `json:"x"`
+	Y   string `json:"y"`
+}
+
+// Supported JWS algorithms (RFC 7518).
+const (
+	algRS256 = "RS256"
+	algPS256 = "PS256"
+	algES256 = "ES256"
+)
+
+// verifyKey is one public signing key plus the algorithm the JWKS pinned for it,
+// if any. Exactly one of rsa and ec is set.
+type verifyKey struct {
+	rsa *rsa.PublicKey
+	ec  *ecdsa.PublicKey
+	alg string
+}
+
+// allows reports whether a token signed with alg may be checked against this
+// key: the key type must fit the algorithm, and a pinned alg must match.
+func (k *verifyKey) allows(alg string) bool {
+	if k.alg != "" && k.alg != alg {
+		return false
+	}
+	switch alg {
+	case algRS256, algPS256:
+		return k.rsa != nil
+	case algES256:
+		return k.ec != nil
+	}
+	return false
+}
+
+func (k *verifyKey) verify(alg string, digest, sig []byte) error {
+	switch alg {
+	case algRS256:
+		return rsa.VerifyPKCS1v15(k.rsa, crypto.SHA256, digest, sig)
+	case algPS256:
+		return rsa.VerifyPSS(k.rsa, crypto.SHA256, digest, sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash})
+	case algES256:
+		// JWS ES256 signatures are the fixed-width R||S concatenation (RFC 7518 3.4).
+		if len(sig) != 64 {
+			return errors.New("ES256 signature must be 64 bytes")
+		}
+		r := new(big.Int).SetBytes(sig[:32])
+		s := new(big.Int).SetBytes(sig[32:])
+		if !ecdsa.Verify(k.ec, digest, r, s) {
+			return errors.New("ECDSA verification failed")
+		}
+		return nil
+	}
+	return fmt.Errorf("unsupported algorithm: %s", alg)
+}
+
+// verifyKey converts a JWK into a verification key, or reports why it cannot be used.
+func (k jwksKey) verifyKey() (*verifyKey, error) {
+	switch k.Kty {
+	case "RSA":
+		if k.Alg != "" && k.Alg != algRS256 && k.Alg != algPS256 {
+			return nil, fmt.Errorf("unsupported alg %q for an RSA key", k.Alg)
+		}
+		pub, err := parseRSAPublicKey(k)
+		if err != nil {
+			return nil, err
+		}
+		return &verifyKey{rsa: pub, alg: k.Alg}, nil
+	case "EC":
+		if k.Crv != "P-256" {
+			return nil, fmt.Errorf("unsupported curve %q", k.Crv)
+		}
+		if k.Alg != "" && k.Alg != algES256 {
+			return nil, fmt.Errorf("unsupported alg %q for an EC key", k.Alg)
+		}
+		pub, err := parseECPublicKey(k)
+		if err != nil {
+			return nil, err
+		}
+		return &verifyKey{ec: pub, alg: k.Alg}, nil
+	}
+	return nil, fmt.Errorf("unsupported key type %q", k.Kty)
 }
 
 type jwksCache struct {
 	mu   sync.RWMutex
-	keys map[string]*rsa.PublicKey
+	keys map[string]*verifyKey
 }
 
 func newJWKSCache() *jwksCache {
 	return &jwksCache{
-		keys: make(map[string]*rsa.PublicKey),
+		keys: make(map[string]*verifyKey),
 	}
 }
 
-func (c *jwksCache) getKey(kid string) (*rsa.PublicKey, error) {
+func (c *jwksCache) getKey(kid string) (*verifyKey, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
@@ -406,10 +591,32 @@ func (c *jwksCache) getKey(kid string) (*rsa.PublicKey, error) {
 	return key, nil
 }
 
-func (c *jwksCache) setKeys(keys map[string]*rsa.PublicKey) {
+func (c *jwksCache) setKeys(keys map[string]*verifyKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.keys = keys
+}
+
+// parseECPublicKey builds a P-256 public key from the JWK x and y coordinates.
+// The standard library rejects a point that is not on the curve.
+func parseECPublicKey(k jwksKey) (*ecdsa.PublicKey, error) {
+	xb, err := base64URLDecode(k.X)
+	if err != nil {
+		return nil, fmt.Errorf("decode x: %w", err)
+	}
+	yb, err := base64URLDecode(k.Y)
+	if err != nil {
+		return nil, fmt.Errorf("decode y: %w", err)
+	}
+	if len(xb) != 32 || len(yb) != 32 {
+		return nil, errors.New("P-256 coordinates must be 32 bytes")
+	}
+	point := append(append([]byte{0x04}, xb...), yb...) // uncompressed form
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), point)
+	if err != nil {
+		return nil, fmt.Errorf("invalid EC point: %w", err)
+	}
+	return pub, nil
 }
 
 func parseRSAPublicKey(k jwksKey) (*rsa.PublicKey, error) {
@@ -697,36 +904,52 @@ func SourceIPFromContext(ctx context.Context) string {
 //     scope; AND every entry in REQUIRED_SCOPES (if configured) must be present.
 //     Otherwise reject.
 func (m *Middleware) EnforceScopes(scopes []string, toolName string) error {
+	missing, needTool := m.scopeShortfall(scopes, toolName)
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required scope %q", missing[0])
+	}
+	if needTool {
+		return fmt.Errorf("insufficient scope for tool %q: require one of tool:*, tool:%s, or research", toolName, toolName)
+	}
+	return nil
+}
+
+// scopeShortfall is the single implementation of the scope policy above. It
+// returns the REQUIRED_SCOPES entries the token lacks and whether the token has
+// no scope that covers the tool. Both are empty/false when the call is allowed.
+func (m *Middleware) scopeShortfall(scopes []string, toolName string) (missing []string, needTool bool) {
 	if !m.config.EnforceScopes {
-		return nil
+		return nil, false
 	}
 	if len(scopes) == 0 {
 		// Token carried no scope claim: permissive, backward-compatible.
-		return nil
+		return nil, false
 	}
 
 	have := make(map[string]struct{}, len(scopes))
 	for _, s := range scopes {
 		have[s] = struct{}{}
 	}
-
-	// Every explicitly required scope must be present.
 	for _, req := range m.config.RequiredScopes {
 		if _, ok := have[req]; !ok {
-			return fmt.Errorf("missing required scope %q", req)
+			missing = append(missing, req)
 		}
 	}
+	for _, ok := range []string{"tool:*", "tool:" + toolName, "research"} {
+		if _, has := have[ok]; has {
+			return missing, false
+		}
+	}
+	return missing, true
+}
 
-	// Per-tool authorization: wildcard, exact tool scope, or coarse "research".
-	if _, ok := have["tool:*"]; ok {
-		return nil
+// scopesNeeded lists the scopes to ask for in an insufficient_scope challenge:
+// every missing required scope, plus the coarse "research" scope when nothing
+// covers the tool. Empty means the call is allowed.
+func (m *Middleware) scopesNeeded(scopes []string, toolName string) []string {
+	missing, needTool := m.scopeShortfall(scopes, toolName)
+	if needTool {
+		missing = append(missing, "research")
 	}
-	if _, ok := have["tool:"+toolName]; ok {
-		return nil
-	}
-	if _, ok := have["research"]; ok {
-		return nil
-	}
-
-	return fmt.Errorf("insufficient scope for tool %q: require one of tool:*, tool:%s, or research", toolName, toolName)
+	return missing
 }

@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -33,6 +36,10 @@ type Config struct {
 	// makes the SDK advertise the completions capability automatically. Nil
 	// leaves completion unsupported (the prior behavior).
 	CompletionHandler func(context.Context, *mcp.CompleteRequest) (*mcp.CompleteResult, error)
+	// SetCacheable sets ttlMs and cacheScope on discover, list and
+	// resources/read results (MCP 2026-07-28). Nil leaves the SDK default
+	// (ttlMs 0, scope public).
+	SetCacheable func(context.Context, mcp.Request, *mcp.Cacheable)
 }
 
 type HTTPConfig struct {
@@ -81,9 +88,16 @@ type HTTPConfig struct {
 	// ShutdownTimeout bounds the graceful drain of in-flight requests on
 	// SIGINT/SIGTERM. Zero falls back to defaultShutdownTimeout (30s). After the
 	// budget, any still-running connections are force-closed.
-	ShutdownTimeout   time.Duration
-	MaxHeaderBytes    int
-	MaxRequestBody    int
+	ShutdownTimeout time.Duration
+	MaxHeaderBytes  int
+	MaxRequestBody  int
+	// PublicURL is the canonical public URL of the MCP endpoint (for example
+	// https://mcp.example.com/mcp). It becomes the remote in the Server Card.
+	// Empty publishes a card without remotes.
+	PublicURL string
+	// BindAddr is the interface to listen on (for example 127.0.0.1). Empty
+	// listens on all interfaces, which containers need.
+	BindAddr          string
 	CSP               string
 	ReferrerPolicy    string
 	PermissionsPolicy string
@@ -102,6 +116,17 @@ func New(cfg Config) *Server {
 		&mcp.ServerOptions{
 			Logger:            cfg.Logger,
 			CompletionHandler: cfg.CompletionHandler,
+			SetCacheable:      cfg.SetCacheable,
+			// Declare exactly what we serve. A non-nil value replaces the SDK
+			// default, which advertised the deprecated logging capability and
+			// listChanged:true. We never send list-changed notifications: the
+			// HTTP transport is stateless and the sets are fixed per process.
+			// completions is still added by the SDK when CompletionHandler is set.
+			Capabilities: &mcp.ServerCapabilities{
+				Tools:     &mcp.ToolCapabilities{},
+				Prompts:   &mcp.PromptCapabilities{},
+				Resources: &mcp.ResourceCapabilities{},
+			},
 		},
 	)
 
@@ -116,7 +141,10 @@ func (s *Server) RunSTDIO(ctx context.Context) error {
 	return s.mcpServer.Run(ctx, &mcp.StdioTransport{})
 }
 
-func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
+// Handler builds the full HTTP handler (MCP endpoint, health, metrics, admin,
+// dashboard) with the middleware chain applied. ServeHTTP serves it; tests
+// call it directly so they exercise the real wiring.
+func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	// Stateless: multi-replica HTTP deployments have no shared session store
 	// (the SDK's session map is per-process, in-memory only), so a client's
 	// follow-up request can land on a different pod than its `initialize` and
@@ -135,7 +163,19 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 	// /mcp and /admin carry request bodies; cap them with MaxBytesReader (C2) so
 	// an oversized POST is rejected with 413 before it can exhaust memory. A
 	// non-positive cap disables the limit (passthrough).
-	mux.Handle("/mcp/", maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler))))
+	// Register the exact path and the subtree: with only "/mcp/" the mux answers
+	// POST /mcp with a redirect, which some clients do not follow. The spec wants
+	// a single endpoint that accepts POST, so /mcp is canonical and /mcp/ stays
+	// for existing client configs.
+	mcpHandler := noProxyBuffering(originGuard(cfg.AllowedOrigins, cfg.CORSStrict, maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler)))))
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/mcp/", mcpHandler)
+
+	// Server Card (extension io.modelcontextprotocol/server-card): public and
+	// static, so it is registered ahead of auth and the Origin check. The more
+	// specific pattern wins over the "/mcp/" subtree above.
+	mux.Handle("GET "+serverCardPath, serverCardHandler(cfg.Version, cfg.PublicURL))
+	mux.Handle("OPTIONS "+serverCardPath, serverCardPreflight())
 
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -171,10 +211,12 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 		}
 	}
 
-	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"issuer":"web-researcher-mcp","token_endpoint":"n/a"}`)
-	})
+	// RFC 9728 protected resource metadata, served only when OAuth is on. This
+	// server is a resource server, not an authorization server, so it publishes
+	// no authorization server metadata of its own.
+	for _, p := range cfg.Auth.MetadataPaths() {
+		mux.Handle("GET "+p, cfg.Auth.MetadataHandler())
+	}
 
 	// Middleware chain (outermost first): per-IP rate limit guards the flood
 	// before any other work, then request-ID ingress establishes correlation,
@@ -188,9 +230,14 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 	}, corsMiddleware(cfg.AllowedOrigins, cfg.CORSStrict, root))
 	root = requestIDMiddleware(cfg.RateLimiter, root)
 	root = cfg.RateLimiter.WrapIP(root)
+	return root
+}
+
+func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
+	root := s.Handler(cfg)
 
 	httpServer := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              listenAddr(cfg),
 		Handler:           root,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
@@ -408,6 +455,59 @@ func securityHeaders(cfg securityHeadersConfig, next http.Handler) http.Handler 
 	})
 }
 
+// noProxyBuffering tells reverse proxies (nginx and similar) not to buffer
+// responses from the MCP endpoint. The spec says servers SHOULD send
+// "X-Accel-Buffering: no" when they start an SSE stream, so progress
+// notifications reach the client as they happen. It is harmless on JSON replies.
+func noProxyBuffering(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Accel-Buffering", "no")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// listenAddr is host:port, or :port when no bind address is set.
+func listenAddr(cfg HTTPConfig) string {
+	return net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.Port))
+}
+
+// originGuard rejects a request whose Origin header is present and not allowed
+// with 403 Forbidden, as the MCP Streamable HTTP spec requires on the endpoint.
+// It runs before auth and rate limiting.
+//
+//   - No Origin header: allowed. Non-browser clients do not send one.
+//   - Origin listed in allowedOrigins, or "*" listed: allowed.
+//   - Origin host equals the request Host (same-origin browser call): allowed.
+//   - Empty allowedOrigins with strict=false: allowed (the legacy permissive
+//     CORS_STRICT=false mode; documented in docs/MIGRATION.md).
+//   - Anything else, including the opaque "null" origin: 403.
+func originGuard(allowedOrigins []string, strict bool, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if origin == "" || originAllowed(origin, r.Host, allowedOrigins, strict) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		http.Error(w, "forbidden origin", http.StatusForbidden)
+	})
+}
+
+func originAllowed(origin, host string, allowedOrigins []string, strict bool) bool {
+	for _, o := range allowedOrigins {
+		if o == "*" || o == origin {
+			return true
+		}
+	}
+	if len(allowedOrigins) == 0 && !strict {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, host)
+}
+
 // corsMiddleware reflects an allowed Origin. With a non-empty allowedOrigins it
 // reflects only listed origins (or any when "*" is listed). With an empty
 // allowedOrigins the behavior depends on strict: when strict is false (default)
@@ -434,7 +534,7 @@ func corsMiddleware(allowedOrigins []string, strict bool, next http.Handler) htt
 			}
 		}
 
-		if r.Method == http.MethodOptions {
+		if r.Method == http.MethodOptions && r.URL.Path != serverCardPath {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

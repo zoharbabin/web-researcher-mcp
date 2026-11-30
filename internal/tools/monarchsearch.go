@@ -22,19 +22,19 @@ import (
 // with no BAA — callers must not submit identifiable patient data.
 
 type monarchSearchInput struct {
-	Operation     string   `json:"operation" jsonschema:"Required. The knowledge-graph query to run (semsim = phenotype-to-disease/gene similarity search, entity = look up an entity by free text or by ID, associations = traverse typed knowledge-graph edges, compare = compare two phenotype profiles directly, annotate = ground a short clinical text to HPO terms). Do not submit identifiable patient data in the annotate text."`
-	Phenotypes    []string `json:"phenotypes,omitempty" jsonschema:"semsim/compare: list of HPO term IDs, e.g. [\"HP:0001166\",\"HP:0001083\"]. Maximum 20 terms per query."`
+	Operation     string   `json:"operation" jsonschema:"Required. semsim = phenotype-to-disease/gene similarity, entity = look up by text or ID, associations = typed edges, compare = two phenotype profiles, annotate = ground clinical text to HPO terms (no identifiable patient data)."`
+	Phenotypes    []string `json:"phenotypes,omitempty" jsonschema:"semsim/compare: HPO term IDs, e.g. [\"HP:0001166\",\"HP:0001083\"]. Max 20."`
 	Group         string   `json:"group,omitempty" jsonschema:"semsim: termset group to search against. Defaults to Human Diseases."`
-	CompareTo     []string `json:"compareTo,omitempty" jsonschema:"compare: the second list of HPO term IDs to compare the phenotypes list against."`
+	CompareTo     []string `json:"compareTo,omitempty" jsonschema:"compare: second HPO term ID list."`
 	Query         string   `json:"query,omitempty" jsonschema:"entity: free-text search term, e.g. \"Marfan syndrome\"."`
-	EntityID      string   `json:"entityId,omitempty" jsonschema:"entity/associations: an entity CURIE, e.g. MONDO:0007947, HGNC:3603, HP:0001166. Must match ^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$."`
+	EntityID      string   `json:"entityId,omitempty" jsonschema:"entity/associations: CURIE, e.g. MONDO:0007947, HGNC:3603. Must match ^[A-Za-z0-9._-]+:[A-Za-z0-9._-]+$."`
 	AssocSubject  string   `json:"assocSubject,omitempty" jsonschema:"associations: subject-side entity CURIE to filter edges by."`
 	AssocObject   string   `json:"assocObject,omitempty" jsonschema:"associations: object-side entity CURIE to filter edges by."`
-	AssocCategory string   `json:"category,omitempty" jsonschema:"associations: Biolink association category enum, e.g. biolink:CausalGeneToDiseaseAssociation. Maps to the API 'category' query parameter."`
-	Text          string   `json:"text,omitempty" jsonschema:"annotate: short clinical text to ground to HPO terms. Hard limit 2000 characters. Never include patient-identifiable data."`
-	NumResults    int      `json:"num_results,omitempty" jsonschema:"Maximum results to return. Default 20, max 200 (the API caps association pages at 200)."`
+	AssocCategory string   `json:"category,omitempty" jsonschema:"associations: Biolink category, e.g. biolink:CausalGeneToDiseaseAssociation."`
+	Text          string   `json:"text,omitempty" jsonschema:"annotate: clinical text, max 2000 chars. No patient-identifiable data."`
+	NumResults    int      `json:"num_results,omitempty" jsonschema:"Max results (default 20, max 200)."`
 	Provider      string   `json:"provider,omitempty" jsonschema:"Force a specific Monarch provider. Errors if not configured."`
-	SessionID     string   `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. Sources are automatically recorded for recovery after context loss."`
+	SessionID     string   `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; sources are recorded there."`
 }
 
 const monarchMaxPhenotypes = 20
@@ -47,7 +47,7 @@ func registerMonarchSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = monarchProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "monarch_search",
-		Description:  "Query the Monarch Initiative biomedical knowledge graph: rank diseases and genes by phenotype similarity (semsim), look up disease/gene/phenotype entities, and traverse gene-disease-phenotype associations. For published literature on a condition combine with academic_search; for active interventional trials use clinical_search. Semsim rankings past the top few results often tie or degrade into shared generic ontology-ancestor matches rather than fine-grained phenotype-profile similarity — this is the upstream Monarch semsim API's own Best-Match-Average/Resnik-style scoring behavior, not a defect in this tool, so don't over-index on rank order deep in the result list. Do not submit identifiable patient data in the annotate operation.",
+		Description:  "Query the Monarch Initiative biomedical knowledge graph: rank diseases and genes by phenotype similarity (semsim), look up disease/gene/phenotype entities, traverse gene-disease-phenotype associations. For literature combine with academic_search; for interventional trials use clinical_search. Semsim rank past the top few results often ties or degrades into generic ontology-ancestor matches (upstream scoring behavior, not a tool defect), so do not over-read deep rank order. Do not submit identifiable patient data in annotate.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: monarchSearchOutputSchema,

@@ -289,6 +289,7 @@ func TestLoadCacheIsolationExplicitSharedAllowedWithOAuth(t *testing.T) {
 	setRequiredEnv(t)
 	t.Setenv("PORT", "8080")
 	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
 	t.Setenv("CACHE_ISOLATION", "shared")
 
 	cfg, err := Load()
@@ -1379,6 +1380,7 @@ func TestInsecureDefaultWarningWhenHTTPWithoutIssuer(t *testing.T) {
 func TestNoInsecureWarningWhenIssuerSet(t *testing.T) {
 	t.Setenv("PORT", "8080")
 	t.Setenv("OAUTH_ISSUER_URL", "https://issuer.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
 	t.Setenv("CACHE_ISOLATION", "tenant")
 	cfg, err := Load()
 	if err != nil {
@@ -1764,6 +1766,151 @@ func TestLoadDegoogAPIKey(t *testing.T) {
 			}
 			if cfg.Search.DegoogAPIKey != c.want {
 				t.Errorf("DegoogAPIKey = %q, want %q", cfg.Search.DegoogAPIKey, c.want)
+			}
+		})
+	}
+}
+
+// The MCP authorization spec requires audience validation. An issuer without an
+// audience can never validate anything, so startup must fail with a clear error.
+func TestLoadOAuthAudienceRequiredWithIssuer(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "")
+	t.Setenv("CACHE_ISOLATION", "tenant")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected an error when OAUTH_ISSUER_URL is set without OAUTH_AUDIENCE")
+	}
+	if !strings.Contains(err.Error(), "OAUTH_AUDIENCE") {
+		t.Errorf("error should name OAUTH_AUDIENCE, got: %v", err)
+	}
+}
+
+func TestLoadOAuthAudienceNotRequiredWithoutIssuerOrPort(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("OAUTH_AUDIENCE", "")
+
+	// No issuer (unauthenticated HTTP): fine.
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "")
+	if _, err := Load(); err != nil {
+		t.Errorf("no issuer, HTTP mode: unexpected error %v", err)
+	}
+	// No PORT (STDIO): the OAuth settings are not used.
+	t.Setenv("PORT", "")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	if _, err := Load(); err != nil {
+		t.Errorf("STDIO mode: unexpected error %v", err)
+	}
+}
+
+func TestLoadOAuthResourceURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
+	t.Setenv("OAUTH_RESOURCE_URL", "https://public.example.com/mcp")
+	t.Setenv("CACHE_ISOLATION", "tenant")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OAuth.ResourceURL != "https://public.example.com/mcp" {
+		t.Errorf("ResourceURL = %q", cfg.OAuth.ResourceURL)
+	}
+}
+
+func TestCanonicalPublicURL(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"nothing set", Config{}, ""},
+		{"PUBLIC_URL wins", Config{PublicURL: "https://a.example/mcp", OAuth: OAuthConfig{ResourceURL: "https://b.example/mcp", Audience: "https://c.example/mcp"}}, "https://a.example/mcp"},
+		{"then the OAuth resource URL", Config{OAuth: OAuthConfig{ResourceURL: "https://b.example/mcp", Audience: "https://c.example/mcp"}}, "https://b.example/mcp"},
+		{"then the audience", Config{OAuth: OAuthConfig{Audience: "https://c.example/mcp"}}, "https://c.example/mcp"},
+		{"skips a value that is not an http(s) URL", Config{PublicURL: "mcp-server", OAuth: OAuthConfig{Audience: "https://c.example/mcp"}}, "https://c.example/mcp"},
+		{"no usable value at all", Config{PublicURL: "ftp://x.example", OAuth: OAuthConfig{Audience: "mcp-server"}}, ""},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.CanonicalPublicURL(); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLoadPublicURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PUBLIC_URL", "https://mcp.example.com/mcp")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PublicURL != "https://mcp.example.com/mcp" || cfg.CanonicalPublicURL() != cfg.PublicURL {
+		t.Errorf("PublicURL = %q", cfg.PublicURL)
+	}
+}
+
+func TestLoadMRTRSettings(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", "0.25")
+	t.Setenv("MRTR_STATE_KEY", "secret-state-key")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ResearchPanel.ConfirmAboveCostUSD != 0.25 {
+		t.Errorf("ConfirmAboveCostUSD = %v, want 0.25", cfg.ResearchPanel.ConfirmAboveCostUSD)
+	}
+	if cfg.MRTRStateKey != "secret-state-key" {
+		t.Errorf("MRTRStateKey not loaded")
+	}
+}
+
+func TestLoadMRTRDefaultsOff(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", "")
+	t.Setenv("MRTR_STATE_KEY", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ResearchPanel.ConfirmAboveCostUSD != 0 || cfg.MRTRStateKey != "" {
+		t.Errorf("defaults must be off: %v %q", cfg.ResearchPanel.ConfirmAboveCostUSD, cfg.MRTRStateKey)
+	}
+}
+
+func TestLoadBindAddr(t *testing.T) {
+	for _, tc := range []struct {
+		env     string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"127.0.0.1", "127.0.0.1", false},
+		{" ::1 ", "::1", false},
+		{"localhost", "localhost", false},
+		{"0.0.0.0", "0.0.0.0", false},
+		{"not an address", "", true},
+		{"example.com", "", true}, // a name could resolve to a public interface; require an IP literal
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("BIND_ADDR", tc.env)
+			cfg, err := Load()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Load error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.BindAddr != tc.want {
+				t.Errorf("BindAddr = %q, want %q", cfg.BindAddr, tc.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), "BIND_ADDR") {
+				t.Errorf("error should name BIND_ADDR: %v", err)
 			}
 		})
 	}

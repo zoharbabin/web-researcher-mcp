@@ -24,7 +24,7 @@ type getMyAnalyticsInput struct {
 func registerGetMyAnalytics(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "get_my_analytics",
-		Description:  "Return YOUR OWN usage analytics (which tools you used such as web_search or sequential_search, counts, first/last seen) for this tenant. Opt-in and consent-gated: returns data only if user-level analytics is enabled and you have consented to the 'analytics' purpose; otherwise returns a disabled/no-consent status. Shows only your own data — never another user's.",
+		Description:  "Return YOUR OWN usage analytics (tools used such as web_search or sequential_search, counts, first/last seen) for this tenant. Opt-in and consent-gated: needs user analytics enabled and the 'analytics' purpose consent, otherwise a disabled/no-consent status. Never another user's data.",
 		Annotations:  readOnlyAnnotations(true, false),
 		OutputSchema: getMyAnalyticsOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, _ getMyAnalyticsInput) (*mcp.CallToolResult, any, error) {

@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -14,13 +15,26 @@ import (
 )
 
 type Config struct {
-	GoogleAPIKey           string
-	GoogleCX               string
-	Search                 SearchConfig
-	Port                   int
-	OAuth                  OAuthConfig
-	AllowedOrigins         []string
-	CORSStrict             bool
+	GoogleAPIKey   string
+	GoogleCX       string
+	Search         SearchConfig
+	Port           int
+	OAuth          OAuthConfig
+	AllowedOrigins []string
+	CORSStrict     bool
+	// PublicURL is the canonical public URL of the MCP endpoint, published as the
+	// remote in the Server Card. Empty falls back to OAUTH_RESOURCE_URL, then
+	// OAUTH_AUDIENCE, when those are http(s) URLs.
+	PublicURL string
+	// MRTRStateKey signs the requestState of multi round-trip requests. Empty
+	// means a random per-process key, which only works when every retry reaches
+	// the same process (STDIO, one pod). Set it on multi-pod HTTP deployments.
+	MRTRStateKey string
+	// BindAddr is the interface the HTTP server listens on. Empty (default)
+	// listens on all interfaces, which Docker and Kubernetes need. Set it to
+	// 127.0.0.1 for local use: the MCP spec says a local server SHOULD bind only
+	// to localhost.
+	BindAddr               string
 	HTTP                   HTTPConfig
 	CacheDir               string
 	CacheMaxMemoryMB       int
@@ -236,8 +250,17 @@ type SearchConfig struct {
 }
 
 type OAuthConfig struct {
-	IssuerURL           string
-	Audience            string
+	IssuerURL string
+	Audience  string
+	// ResourceURL is the canonical public URL of the MCP endpoint (for example
+	// https://mcp.example.com/mcp). It is published as "resource" in the RFC 9728
+	// protected resource metadata and anchors the resource_metadata URL in
+	// WWW-Authenticate challenges. Empty falls back to Audience.
+	ResourceURL string
+	// JWKSURL overrides where signing keys are fetched from. Empty means
+	// discover jwks_uri from the issuer metadata, then fall back to
+	// <issuer>/.well-known/jwks.json.
+	JWKSURL             string
 	JWKSRefreshInterval time.Duration // Default: 1 hour
 	EnforceScopes       bool
 	RequiredScopes      []string
@@ -299,7 +322,11 @@ type ResearchPanelConfig struct {
 	PriceTablePath  string  // RESEARCH_PANEL_PRICE_TABLE_PATH — operator-managed JSON {"model_id":{"input_per_1k":0.003,"output_per_1k":0.015}}
 	MaxCallCostUSD  float64 // RESEARCH_PANEL_MAX_CALL_COST_USD — per-call pre-flight hard cap; 0 = no cap
 	MaxDailyCostUSD float64 // RESEARCH_PANEL_MAX_DAILY_COST_USD — per-tenant daily spend cap; 0 = no cap
-	DryRun          bool    // RESEARCH_PANEL_DRY_RUN — return cost estimates only, call no models
+	// ConfirmAboveCostUSD, when >0, makes a call whose pre-flight estimate is
+	// above it ask the user to confirm (MCP elicitation, multi round-trip) before
+	// any model is queried. Only asks clients that declare elicitation. 0 = never ask.
+	ConfirmAboveCostUSD float64 // RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD
+	DryRun              bool    // RESEARCH_PANEL_DRY_RUN — return cost estimates only, call no models
 }
 
 func Load() (*Config, error) {
@@ -506,6 +533,16 @@ func Load() (*Config, error) {
 	if port > 0 && os.Getenv("OAUTH_ISSUER_URL") != "" && os.Getenv("CACHE_ISOLATION") == "" {
 		errs = append(errs, "CACHE_ISOLATION must be set explicitly when OAUTH_ISSUER_URL is configured (multi-tenant HTTP mode) — set CACHE_ISOLATION=tenant to scope cache keys per tenant, or CACHE_ISOLATION=shared to explicitly accept that cached responses are shared across tenants")
 	}
+	// The MCP authorization spec requires the server to validate that a token
+	// was issued for it (audience). Without OAUTH_AUDIENCE there is nothing to
+	// validate against, so refuse to start rather than reject every token with
+	// an unhelpful error.
+	if port > 0 && os.Getenv("OAUTH_ISSUER_URL") != "" && os.Getenv("OAUTH_AUDIENCE") == "" {
+		errs = append(errs, "OAUTH_AUDIENCE must be set when OAUTH_ISSUER_URL is configured — it is the audience every access token must carry (set it to the canonical URL of this MCP server)")
+	}
+	if v := strings.TrimSpace(os.Getenv("BIND_ADDR")); v != "" && v != "localhost" && net.ParseIP(v) == nil {
+		errs = append(errs, "BIND_ADDR must be an IP address or localhost, got "+strconv.Quote(v))
+	}
 	if adminKey != "" && len(adminKey) < 16 {
 		errs = append(errs, adminKeyVar+" must be at least 16 characters")
 	}
@@ -631,6 +668,8 @@ func Load() (*Config, error) {
 		OAuth: OAuthConfig{
 			IssuerURL:           os.Getenv("OAUTH_ISSUER_URL"),
 			Audience:            os.Getenv("OAUTH_AUDIENCE"),
+			ResourceURL:         os.Getenv("OAUTH_RESOURCE_URL"),
+			JWKSURL:             os.Getenv("OAUTH_JWKS_URL"),
 			JWKSRefreshInterval: envDuration("JWKS_REFRESH_INTERVAL", 1*time.Hour),
 			EnforceScopes:       envBool("ENFORCE_SCOPES", false),
 			RequiredScopes:      splitCSV(os.Getenv("REQUIRED_SCOPES")),
@@ -640,7 +679,10 @@ func Load() (*Config, error) {
 		// browser requests. Operators set ALLOWED_ORIGINS to their client's origin,
 		// or CORS_STRICT=false to restore the legacy reflect-any-Origin behavior.
 		// HTTP/browser-only — STDIO and backend-to-backend clients are unaffected.
-		CORSStrict: envBool("CORS_STRICT", true),
+		CORSStrict:   envBool("CORS_STRICT", true),
+		PublicURL:    os.Getenv("PUBLIC_URL"),
+		MRTRStateKey: os.Getenv("MRTR_STATE_KEY"),
+		BindAddr:     strings.TrimSpace(os.Getenv("BIND_ADDR")),
 		HTTP: HTTPConfig{
 			ReadHeaderTimeout: envDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
 			ReadTimeout:       envDuration("HTTP_READ_TIMEOUT", 30*time.Second),
@@ -735,18 +777,19 @@ func Load() (*Config, error) {
 			ResetTimeoutSecs: envInt("CIRCUIT_RESET_TIMEOUT_SECONDS", 60),
 		},
 		ResearchPanel: ResearchPanelConfig{
-			OpenRouterAPIKey: os.Getenv("OPENROUTER_API_KEY"),
-			OpenAIAPIKey:     os.Getenv("OPENAI_API_KEY"),
-			AnthropicAPIKey:  os.Getenv("ANTHROPIC_API_KEY"),
-			GoogleAIAPIKey:   os.Getenv("GOOGLE_AI_API_KEY"),
-			OllamaBaseURL:    os.Getenv("OLLAMA_BASE_URL"),
-			LMStudioBaseURL:  os.Getenv("LM_STUDIO_BASE_URL"),
-			DefaultModels:    splitCSV(os.Getenv("RESEARCH_PANEL_DEFAULT_MODELS")),
-			MaxModels:        envInt("RESEARCH_PANEL_MAX_MODELS", 3),
-			PriceTablePath:   os.Getenv("RESEARCH_PANEL_PRICE_TABLE_PATH"),
-			MaxCallCostUSD:   envFloat("RESEARCH_PANEL_MAX_CALL_COST_USD", 0),
-			MaxDailyCostUSD:  envFloat("RESEARCH_PANEL_MAX_DAILY_COST_USD", 0),
-			DryRun:           envBool("RESEARCH_PANEL_DRY_RUN", false),
+			OpenRouterAPIKey:    os.Getenv("OPENROUTER_API_KEY"),
+			OpenAIAPIKey:        os.Getenv("OPENAI_API_KEY"),
+			AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
+			GoogleAIAPIKey:      os.Getenv("GOOGLE_AI_API_KEY"),
+			OllamaBaseURL:       os.Getenv("OLLAMA_BASE_URL"),
+			LMStudioBaseURL:     os.Getenv("LM_STUDIO_BASE_URL"),
+			DefaultModels:       splitCSV(os.Getenv("RESEARCH_PANEL_DEFAULT_MODELS")),
+			MaxModels:           envInt("RESEARCH_PANEL_MAX_MODELS", 3),
+			PriceTablePath:      os.Getenv("RESEARCH_PANEL_PRICE_TABLE_PATH"),
+			MaxCallCostUSD:      envFloat("RESEARCH_PANEL_MAX_CALL_COST_USD", 0),
+			MaxDailyCostUSD:     envFloat("RESEARCH_PANEL_MAX_DAILY_COST_USD", 0),
+			ConfirmAboveCostUSD: envFloat("RESEARCH_PANEL_CONFIRM_ABOVE_COST_USD", 0),
+			DryRun:              envBool("RESEARCH_PANEL_DRY_RUN", false),
 
 			OpenAIModel:              os.Getenv("RESEARCH_PANEL_OPENAI_MODEL"),
 			AnthropicModel:           os.Getenv("RESEARCH_PANEL_ANTHROPIC_MODEL"),
@@ -1011,4 +1054,16 @@ func parseLogLevel(s string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// CanonicalPublicURL returns the public URL of the MCP endpoint: PUBLIC_URL,
+// else OAUTH_RESOURCE_URL, else OAUTH_AUDIENCE, taking the first that is an
+// absolute http(s) URL. It returns "" when none is.
+func (c *Config) CanonicalPublicURL() string {
+	for _, v := range []string{c.PublicURL, c.OAuth.ResourceURL, c.OAuth.Audience} {
+		if u, err := url.Parse(v); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return v
+		}
+	}
+	return ""
 }

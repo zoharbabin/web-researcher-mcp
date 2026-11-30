@@ -57,6 +57,7 @@ jobs:
                 -e 's|](docs/DESIGN.md|](design.md|g' \
                 -e 's|](docs/PRIVACY.md|](privacy.md|g' \
                 -e 's|](docs/SESSION_PERSISTENCE.md|](session-persistence.md|g' \
+                -e 's|](docs/MCP_COMPLIANCE.md|](mcp-compliance.md|g' \
                 -e 's|](ARCHITECTURE.md|](architecture.md|g' \
                 -e 's|](CONTRIBUTING.md|](contributing.md|g' \
                 -e 's|](SECURITY.md)|](https://github.com/zoharbabin/web-researcher-mcp/blob/main/SECURITY.md)|g' \
@@ -67,7 +68,7 @@ jobs:
           done
           mv site_src/readme.md site_src/index.md
           # Copy docs/ files with cross-link rewriting
-          for f in docs/TOOLS.md docs/DEPLOYMENT.md docs/SECURITY.md docs/SECURITY_AND_COMPLIANCE.md docs/MIGRATION.md docs/EXAMPLES.md docs/API_SETUP.md docs/PROVIDERS.md docs/LESSONS_LEARNED.md docs/BRAND_GUIDELINES.md docs/DESIGN.md docs/PRIVACY.md docs/SESSION_PERSISTENCE.md docs/ERROR_HANDLING.md docs/CICD.md; do
+          for f in docs/TOOLS.md docs/DEPLOYMENT.md docs/SECURITY.md docs/SECURITY_AND_COMPLIANCE.md docs/MIGRATION.md docs/EXAMPLES.md docs/API_SETUP.md docs/PROVIDERS.md docs/LESSONS_LEARNED.md docs/BRAND_GUIDELINES.md docs/DESIGN.md docs/PRIVACY.md docs/SESSION_PERSISTENCE.md docs/ERROR_HANDLING.md docs/CICD.md docs/MCP_COMPLIANCE.md; do
             # Anchored to `](` for the same reason as the root loop above:
             # flatten only Markdown links, never inline code-span repo paths.
             # `](../SECURITY.md` and the root-policy link resolve to GitHub
@@ -89,6 +90,7 @@ jobs:
                 -e 's|](DESIGN.md|](design.md|g' \
                 -e 's|](PRIVACY.md|](privacy.md|g' \
                 -e 's|](SESSION_PERSISTENCE.md|](session-persistence.md|g' \
+                -e 's|](MCP_COMPLIANCE.md|](mcp-compliance.md|g' \
                 -e 's|](CICD.md|](cicd.md|g' \
                 "$f" > "site_src/$(basename "$f" | tr '[:upper:]' '[:lower:]')"
           done
@@ -99,6 +101,7 @@ jobs:
           [ -f site_src/session_persistence.md ] && mv site_src/session_persistence.md site_src/session-persistence.md
           [ -f site_src/error_handling.md ] && mv site_src/error_handling.md site_src/error-handling.md
           [ -f site_src/security_and_compliance.md ] && mv site_src/security_and_compliance.md site_src/security-and-compliance.md
+          [ -f site_src/mcp_compliance.md ] && mv site_src/mcp_compliance.md site_src/mcp-compliance.md
           # Self-host logo and favicon so they load from the same origin
           # (GitHub Pages) instead of raw.githubusercontent.com. This
           # eliminates cross-origin DNS + TLS round-trips on every cold load.

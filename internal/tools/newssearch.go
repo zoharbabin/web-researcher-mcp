@@ -99,16 +99,16 @@ func classifyNewsResults(results []search.NewsResult) []newsArticleOutput {
 }
 
 type newsSearchInput struct {
-	Query      string `json:"query" jsonschema:"Topic or event to find news about. Use specific terms for precision (e.g. 'OpenAI GPT-5 release' not 'AI news').,required"`
-	NumResults int    `json:"num_results,omitempty" jsonschema:"Number of articles to return (1-50, default: 5). Brave returns up to 50; Google up to 10."`
+	Query      string `json:"query" jsonschema:"Topic or event; be specific (e.g. 'OpenAI GPT-5 release', not 'AI news').,required"`
+	NumResults int    `json:"num_results,omitempty" jsonschema:"Number of articles (1-50, default 5). Brave up to 50, Google 10."`
 	TimeRange  string `json:"time_range,omitempty" jsonschema:"Restrict to a time period. Default: week."`
-	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort order (date = newest first). Default: relevance. Google only — Brave news has no sort param and ignores it. Date sort discards Google's relevance ranking, so broad/generic queries can surface non-news pages; prefer default relevance unless strict recency ordering is required."`
-	NewsSource string `json:"news_source,omitempty" jsonschema:"Restrict to a specific news outlet domain (e.g. reuters.com, bbc.co.uk). Google only — Brave news has no source filter and ignores it."`
-	Country    string `json:"country,omitempty" jsonschema:"Country to localize results to, ISO 3166-1 alpha-2 (e.g. 'us', 'gb'). Honored by Brave news and degoog (region)."`
-	Language   string `json:"language,omitempty" jsonschema:"Language to scope results to, BCP 47 / 2-letter code (e.g. 'en', 'de'). Honored by Brave news (search_lang) and degoog (lang)."`
+	SortBy     string `json:"sort_by,omitempty" jsonschema:"date = newest first; default relevance. Google only; Brave ignores it. Date sort drops relevance and can surface non-news pages."`
+	NewsSource string `json:"news_source,omitempty" jsonschema:"Outlet domain (e.g. reuters.com). Google only; Brave ignores it."`
+	Country    string `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. 'us'). Brave news, degoog."`
+	Language   string `json:"language,omitempty" jsonschema:"Language code (e.g. 'en', 'de'). Brave news, degoog."`
 	Safe       string `json:"safe,omitempty" jsonschema:"SafeSearch level. Honored by Brave news."`
 	Provider   string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
-	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. Sources are automatically recorded for recovery after context loss."`
+	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; sources are recorded there."`
 }
 
 func registerNewsSearch(srv *mcp.Server, deps Dependencies) {
@@ -119,7 +119,7 @@ func registerNewsSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "news_search",
-		Description:  "Find recent news articles on any topic, returning each article's headline, source, publish time, and snippet. Defaults to the past week, but the freshness window is tunable for breaking news or for looking further back, and results can be limited to a single outlet. Reach for this when recency matters; use web_search for general content, academic_search for research papers, or search_and_scrape when you need the full article text. Errors come back as structured JSON. Results refresh every 15 minutes.",
+		Description:  "Find recent news articles: headline, source, publish time, snippet. Defaults to the past week; the freshness window is tunable and results can be limited to one outlet. Use it when recency matters; use web_search for general content, academic_search for papers, search_and_scrape for full article text. Errors return structured JSON. Fresh for 15 minutes.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: newsSearchOutputSchema,
