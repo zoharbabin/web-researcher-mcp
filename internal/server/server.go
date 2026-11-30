@@ -34,6 +34,10 @@ type Config struct {
 	// makes the SDK advertise the completions capability automatically. Nil
 	// leaves completion unsupported (the prior behavior).
 	CompletionHandler func(context.Context, *mcp.CompleteRequest) (*mcp.CompleteResult, error)
+	// SetCacheable sets ttlMs and cacheScope on discover, list and
+	// resources/read results (MCP 2026-07-28). Nil leaves the SDK default
+	// (ttlMs 0, scope public).
+	SetCacheable func(context.Context, mcp.Request, *mcp.Cacheable)
 }
 
 type HTTPConfig struct {
@@ -103,6 +107,17 @@ func New(cfg Config) *Server {
 		&mcp.ServerOptions{
 			Logger:            cfg.Logger,
 			CompletionHandler: cfg.CompletionHandler,
+			SetCacheable:      cfg.SetCacheable,
+			// Declare exactly what we serve. A non-nil value replaces the SDK
+			// default, which advertised the deprecated logging capability and
+			// listChanged:true. We never send list-changed notifications: the
+			// HTTP transport is stateless and the sets are fixed per process.
+			// completions is still added by the SDK when CompletionHandler is set.
+			Capabilities: &mcp.ServerCapabilities{
+				Tools:     &mcp.ToolCapabilities{},
+				Prompts:   &mcp.PromptCapabilities{},
+				Resources: &mcp.ResourceCapabilities{},
+			},
 		},
 	)
 

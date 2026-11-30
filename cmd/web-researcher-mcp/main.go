@@ -630,6 +630,7 @@ func main() {
 		Version:           version,
 		Logger:            logger,
 		CompletionHandler: resources.NewCompletionHandler(completionSuppliers),
+		SetCacheable:      resources.CacheHints,
 	})
 
 	tools.RegisterAll(srv.MCP(), toolDeps)
