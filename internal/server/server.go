@@ -116,7 +116,10 @@ func (s *Server) RunSTDIO(ctx context.Context) error {
 	return s.mcpServer.Run(ctx, &mcp.StdioTransport{})
 }
 
-func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
+// Handler builds the full HTTP handler (MCP endpoint, health, metrics, admin,
+// dashboard) with the middleware chain applied. ServeHTTP serves it; tests
+// call it directly so they exercise the real wiring.
+func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	// Stateless: multi-replica HTTP deployments have no shared session store
 	// (the SDK's session map is per-process, in-memory only), so a client's
 	// follow-up request can land on a different pod than its `initialize` and
@@ -135,7 +138,13 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 	// /mcp and /admin carry request bodies; cap them with MaxBytesReader (C2) so
 	// an oversized POST is rejected with 413 before it can exhaust memory. A
 	// non-positive cap disables the limit (passthrough).
-	mux.Handle("/mcp/", maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler))))
+	// Register the exact path and the subtree: with only "/mcp/" the mux answers
+	// POST /mcp with a redirect, which some clients do not follow. The spec wants
+	// a single endpoint that accepts POST, so /mcp is canonical and /mcp/ stays
+	// for existing client configs.
+	mcpHandler := maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler)))
+	mux.Handle("/mcp", mcpHandler)
+	mux.Handle("/mcp/", mcpHandler)
 
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -188,6 +197,11 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 	}, corsMiddleware(cfg.AllowedOrigins, cfg.CORSStrict, root))
 	root = requestIDMiddleware(cfg.RateLimiter, root)
 	root = cfg.RateLimiter.WrapIP(root)
+	return root
+}
+
+func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
+	root := s.Handler(cfg)
 
 	httpServer := &http.Server{
 		Addr:              fmt.Sprintf(":%d", cfg.Port),
