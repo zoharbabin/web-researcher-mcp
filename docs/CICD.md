@@ -113,6 +113,7 @@ These run on every PR — except packaging-only ones, which can't cause the drif
 |-----|-------------|
 | **🧪 test** | `go test -race` — unit + integration tests with race detector |
 | **🔬 e2e** | Security + lifecycle E2E suite (STDIO, HTTP, OAuth) — network-free |
+| **📜 conformance** | `make test-conformance`: the official MCP conformance suite (npm package pinned in `scripts/conformance.sh`) against the real binary over HTTP. `conformance-baseline.yml` lists scenarios that fail only for missing test fixtures; a stale entry or any other failure fails the job. Waits for `test`. Not a required check yet |
 | **🐳 docker-smoke** | Builds the Docker image and drives MCP over HTTP end-to-end |
 | **🏗️ build** | Cross-compile: linux and darwin on amd64 + arm64, windows on amd64 only |
 | **📦 validate-mcpb** | `make validate-mcpb`: validates `mcpb/manifest.json` against the mcpb schema and checks bundled assets |

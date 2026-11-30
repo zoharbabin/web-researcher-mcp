@@ -10,6 +10,7 @@ go test ./...                                               # Unit + integration
 go test -race ./...                                         # Race detector
 go test -tags=e2e -count=1 ./tests/e2e/...                  # E2E (needs e2e build tag + API keys)
 go test -tags=live ./...                                    # Live external-API tests (needs API keys)
+make test-conformance                                       # Official MCP conformance suite vs the real binary (needs node)
 go tool golangci-lint run                                   # Lint (pinned version)
 go tool govulncheck ./...                                   # Vulnerability scan (pinned version)
 make verify                                                 # Full CI gate: fmt-check + vet + lint + sec + vuln + license-check + validate-lenses + validate-mcpb + test-race + test-e2e + check-python-drift + test-python + build

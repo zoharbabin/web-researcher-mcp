@@ -1,4 +1,4 @@
-.PHONY: build build-fips sync-lenses test test-race test-cover test-e2e test-soak test-live test-eval test-geo-eval test-extraction-eval test-relevance-eval test-concurrency test-bench test-fuzz test-python test-python-live \
+.PHONY: build build-fips sync-lenses test test-race test-cover test-e2e test-conformance test-soak test-live test-eval test-geo-eval test-extraction-eval test-relevance-eval test-concurrency test-bench test-fuzz test-python test-python-live \
         lint fmt fmt-check vet vuln sec license-check tools hooks precommit verify clean run dev docker docker-smoke e2e-oauth-docker release version-sync rebuild-local help all \
         gen-python-client check-python-drift harness-467 harness-21 validate-mcpb
 
@@ -42,6 +42,14 @@ test-cover:
 # E2E suite drives the real binary over STDIO; needs the `e2e` build tag.
 test-e2e:
 	go test -tags=e2e -count=1 ./tests/e2e/...
+
+# Official MCP conformance suite against the real binary over HTTP (#921).
+# Needs go, node (npx), python3 and curl. The npm package version is pinned in
+# scripts/conformance.sh. conformance-baseline.yml lists the scenarios that fail
+# only because they need test fixtures this server does not provide; a stale
+# entry or an unlisted failure fails the run.
+test-conformance:
+	scripts/conformance.sh
 
 # Sustained-load soak test (#480): drives the real HTTP binary under moderate
 # concurrent load for an extended window and asserts /metrics shows no
