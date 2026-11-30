@@ -55,6 +55,20 @@ Both `WebResearcherClient` and `SyncWebResearcherClient` accept identical keywor
 | `server_env` | `None` | Extra env vars forwarded to the subprocess when auto-starting. |
 | `startup_timeout` | `30.0` | Seconds to wait for the binary's `/health/live` endpoint. |
 
+## Protocol modes
+
+On `start()` the client calls `server/discover`. No API change either way.
+
+| Server | Mode |
+|--------|------|
+| Supports MCP `2026-07-28` | **Stateless.** No `initialize`, no session id. Every request carries `_meta` (`io.modelcontextprotocol/protocolVersion`, `clientCapabilities`, `clientInfo`) and the headers `MCP-Protocol-Version`, `Mcp-Method`, plus `Mcp-Name` for `tools/call`, `resources/read` and `prompts/get`. |
+| Older, or `server/discover` fails for any reason | **Legacy.** Runs the `initialize` handshake (protocol `2025-06-18`) and sends `Mcp-Session-Id`, as before. |
+
+In stateless mode:
+
+- On JSON-RPC `-32022` (unsupported version) the client retries once with the highest version in `error.data.supported` that it knows. If none matches, it raises `MCPError` with code `"-32022"`.
+- A result with `resultType: "input_required"` raises `MCPError` with code `"input_required"`. Multi-round-trip input is not supported yet. A missing `resultType` means complete.
+
 ## Tool methods
 
 Every tool has a typed method on the client. The method's keyword arguments mirror the tool's JSON parameter names verbatim — see [`docs/TOOLS.md`](TOOLS.md) for the authoritative, CI-gated parameter schemas — and each returns a typed `<Name>Response` dataclass from `web_researcher_mcp.models`. `None` keyword arguments are stripped before sending, so pass only what you need.
@@ -446,4 +460,6 @@ python3 -m pytest tests/python/ --ignore=tests/python/test_live_e2e.py -v       
 python3 -m unittest discover -s tests/python -v                                        # stdlib runner (no pytest needed)
 ```
 
-Tests use a stdlib `HTTPServer` mock — no API keys, no binary, no network required.
+Tests use a stdlib `HTTPServer` mock — no API keys, no binary, no network required. The mock runs as a `2026-07-28` server or a legacy server (`MockMCPServer(mode=...)`) and records every request, so tests cover both modes and the fallback.
+
+The client transport lives in `scripts/gen_python_client.py`. Edit it there, then run `make gen-python-client`.
