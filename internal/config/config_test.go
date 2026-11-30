@@ -289,6 +289,7 @@ func TestLoadCacheIsolationExplicitSharedAllowedWithOAuth(t *testing.T) {
 	setRequiredEnv(t)
 	t.Setenv("PORT", "8080")
 	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
 	t.Setenv("CACHE_ISOLATION", "shared")
 
 	cfg, err := Load()
@@ -1379,6 +1380,7 @@ func TestInsecureDefaultWarningWhenHTTPWithoutIssuer(t *testing.T) {
 func TestNoInsecureWarningWhenIssuerSet(t *testing.T) {
 	t.Setenv("PORT", "8080")
 	t.Setenv("OAUTH_ISSUER_URL", "https://issuer.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
 	t.Setenv("CACHE_ISOLATION", "tenant")
 	cfg, err := Load()
 	if err != nil {
@@ -1766,5 +1768,58 @@ func TestLoadDegoogAPIKey(t *testing.T) {
 				t.Errorf("DegoogAPIKey = %q, want %q", cfg.Search.DegoogAPIKey, c.want)
 			}
 		})
+	}
+}
+
+// The MCP authorization spec requires audience validation. An issuer without an
+// audience can never validate anything, so startup must fail with a clear error.
+func TestLoadOAuthAudienceRequiredWithIssuer(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "")
+	t.Setenv("CACHE_ISOLATION", "tenant")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected an error when OAUTH_ISSUER_URL is set without OAUTH_AUDIENCE")
+	}
+	if !strings.Contains(err.Error(), "OAUTH_AUDIENCE") {
+		t.Errorf("error should name OAUTH_AUDIENCE, got: %v", err)
+	}
+}
+
+func TestLoadOAuthAudienceNotRequiredWithoutIssuerOrPort(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("OAUTH_AUDIENCE", "")
+
+	// No issuer (unauthenticated HTTP): fine.
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "")
+	if _, err := Load(); err != nil {
+		t.Errorf("no issuer, HTTP mode: unexpected error %v", err)
+	}
+	// No PORT (STDIO): the OAuth settings are not used.
+	t.Setenv("PORT", "")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	if _, err := Load(); err != nil {
+		t.Errorf("STDIO mode: unexpected error %v", err)
+	}
+}
+
+func TestLoadOAuthResourceURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PORT", "8080")
+	t.Setenv("OAUTH_ISSUER_URL", "https://auth.example.com")
+	t.Setenv("OAUTH_AUDIENCE", "https://mcp.example.com/mcp")
+	t.Setenv("OAUTH_RESOURCE_URL", "https://public.example.com/mcp")
+	t.Setenv("CACHE_ISOLATION", "tenant")
+
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.OAuth.ResourceURL != "https://public.example.com/mcp" {
+		t.Errorf("ResourceURL = %q", cfg.OAuth.ResourceURL)
 	}
 }

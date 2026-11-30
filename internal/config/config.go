@@ -235,8 +235,13 @@ type SearchConfig struct {
 }
 
 type OAuthConfig struct {
-	IssuerURL           string
-	Audience            string
+	IssuerURL string
+	Audience  string
+	// ResourceURL is the canonical public URL of the MCP endpoint (for example
+	// https://mcp.example.com/mcp). It is published as "resource" in the RFC 9728
+	// protected resource metadata and anchors the resource_metadata URL in
+	// WWW-Authenticate challenges. Empty falls back to Audience.
+	ResourceURL         string
 	JWKSRefreshInterval time.Duration // Default: 1 hour
 	EnforceScopes       bool
 	RequiredScopes      []string
@@ -500,6 +505,13 @@ func Load() (*Config, error) {
 	if port > 0 && os.Getenv("OAUTH_ISSUER_URL") != "" && os.Getenv("CACHE_ISOLATION") == "" {
 		errs = append(errs, "CACHE_ISOLATION must be set explicitly when OAUTH_ISSUER_URL is configured (multi-tenant HTTP mode) — set CACHE_ISOLATION=tenant to scope cache keys per tenant, or CACHE_ISOLATION=shared to explicitly accept that cached responses are shared across tenants")
 	}
+	// The MCP authorization spec requires the server to validate that a token
+	// was issued for it (audience). Without OAUTH_AUDIENCE there is nothing to
+	// validate against, so refuse to start rather than reject every token with
+	// an unhelpful error.
+	if port > 0 && os.Getenv("OAUTH_ISSUER_URL") != "" && os.Getenv("OAUTH_AUDIENCE") == "" {
+		errs = append(errs, "OAUTH_AUDIENCE must be set when OAUTH_ISSUER_URL is configured — it is the audience every access token must carry (set it to the canonical URL of this MCP server)")
+	}
 	if adminKey != "" && len(adminKey) < 16 {
 		errs = append(errs, adminKeyVar+" must be at least 16 characters")
 	}
@@ -624,6 +636,7 @@ func Load() (*Config, error) {
 		OAuth: OAuthConfig{
 			IssuerURL:           os.Getenv("OAUTH_ISSUER_URL"),
 			Audience:            os.Getenv("OAUTH_AUDIENCE"),
+			ResourceURL:         os.Getenv("OAUTH_RESOURCE_URL"),
 			JWKSRefreshInterval: envDuration("JWKS_REFRESH_INTERVAL", 1*time.Hour),
 			EnforceScopes:       envBool("ENFORCE_SCOPES", false),
 			RequiredScopes:      splitCSV(os.Getenv("REQUIRED_SCOPES")),

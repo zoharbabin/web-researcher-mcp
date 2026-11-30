@@ -571,10 +571,6 @@ func buildTestHTTPServer(t *testing.T) *httptest.Server {
 	})
 	mux.HandleFunc("GET /health/ready", readinessHandler(nil))
 	mux.Handle("GET /metrics", metricsCollector.HTTPHandler())
-	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"issuer":"web-researcher-mcp","token_endpoint":"n/a"}`)
-	})
 	mux.HandleFunc("DELETE /admin/cache", adminAuth("test-admin-key", "", nil, handleAdminFlushCache(c)))
 	mux.HandleFunc("DELETE /admin/sessions", adminAuth("test-admin-key", "", nil, handleAdminFlushSessions(mgr)))
 
@@ -672,35 +668,6 @@ func TestHealthEndpointSecurityHeaders(t *testing.T) {
 	}
 	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
 		t.Errorf("expected Cache-Control: no-store, got %q", got)
-	}
-}
-
-func TestOAuthWellKnownEndpoint(t *testing.T) {
-	ts := buildTestHTTPServer(t)
-	defer ts.Close()
-
-	resp := httpGet(t, ts.URL+"/.well-known/oauth-authorization-server")
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("expected 200, got %d", resp.StatusCode)
-	}
-
-	if ct := resp.Header.Get("Content-Type"); ct != "application/json" {
-		t.Errorf("expected Content-Type: application/json, got %q", ct)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	var oauthResp map[string]any
-	if err := json.Unmarshal(body, &oauthResp); err != nil {
-		t.Fatalf("failed to parse JSON response: %v", err)
-	}
-
-	if oauthResp["issuer"] != "web-researcher-mcp" {
-		t.Errorf("expected issuer 'web-researcher-mcp', got %v", oauthResp["issuer"])
-	}
-	if oauthResp["token_endpoint"] != "n/a" {
-		t.Errorf("expected token_endpoint 'n/a', got %v", oauthResp["token_endpoint"])
 	}
 }
 

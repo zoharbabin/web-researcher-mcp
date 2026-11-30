@@ -196,10 +196,12 @@ func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 		}
 	}
 
-	mux.HandleFunc("GET /.well-known/oauth-authorization-server", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprintf(w, `{"issuer":"web-researcher-mcp","token_endpoint":"n/a"}`)
-	})
+	// RFC 9728 protected resource metadata, served only when OAuth is on. This
+	// server is a resource server, not an authorization server, so it publishes
+	// no authorization server metadata of its own.
+	for _, p := range cfg.Auth.MetadataPaths() {
+		mux.Handle("GET "+p, cfg.Auth.MetadataHandler())
+	}
 
 	// Middleware chain (outermost first): per-IP rate limit guards the flood
 	// before any other work, then request-ID ingress establishes correlation,
