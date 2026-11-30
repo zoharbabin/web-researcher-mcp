@@ -51,6 +51,7 @@ nav:
   - Deployment: deployment.md
   - Security: security.md
   - Security & Compliance: security-and-compliance.md
+  - MCP Compliance: mcp-compliance.md
   - Architecture: architecture.md
   - Contributing: contributing.md
   - Error Handling: error-handling.md
