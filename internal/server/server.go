@@ -156,7 +156,13 @@ func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	// changed/progress notifications), so stateless mode costs no functionality.
 	handler := mcp.NewStreamableHTTPHandler(func(_ *http.Request) *mcp.Server {
 		return s.mcpServer
-	}, &mcp.StreamableHTTPOptions{Stateless: true})
+	}, &mcp.StreamableHTTPOptions{
+		Stateless: true,
+		// Idle POST streams (slow research calls) get an SSE comment this often
+		// so reverse proxies do not drop them. Same as the SDK default, set
+		// explicitly so an SDK change cannot silently alter it.
+		StreamKeepAlive: streamKeepAlive,
+	})
 
 	mux := http.NewServeMux()
 
@@ -279,6 +285,9 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 // defaultShutdownTimeout is the in-flight-drain budget when HTTPConfig.ShutdownTimeout
 // is unset — matches the 30s drain documented in docs/DEPLOYMENT.md.
 const defaultShutdownTimeout = 30 * time.Second
+
+// streamKeepAlive is the interval for SSE keep-alive comments on idle POST streams.
+const streamKeepAlive = 30 * time.Second
 
 // readinessHandler serves GET /health/ready. Unlike /health/live (a degraded-but-
 // alive process must NOT be killed, so liveness stays static 200), readiness
