@@ -1823,3 +1823,35 @@ func TestLoadOAuthResourceURL(t *testing.T) {
 		t.Errorf("ResourceURL = %q", cfg.OAuth.ResourceURL)
 	}
 }
+
+func TestCanonicalPublicURL(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  Config
+		want string
+	}{
+		{"nothing set", Config{}, ""},
+		{"PUBLIC_URL wins", Config{PublicURL: "https://a.example/mcp", OAuth: OAuthConfig{ResourceURL: "https://b.example/mcp", Audience: "https://c.example/mcp"}}, "https://a.example/mcp"},
+		{"then the OAuth resource URL", Config{OAuth: OAuthConfig{ResourceURL: "https://b.example/mcp", Audience: "https://c.example/mcp"}}, "https://b.example/mcp"},
+		{"then the audience", Config{OAuth: OAuthConfig{Audience: "https://c.example/mcp"}}, "https://c.example/mcp"},
+		{"skips a value that is not an http(s) URL", Config{PublicURL: "mcp-server", OAuth: OAuthConfig{Audience: "https://c.example/mcp"}}, "https://c.example/mcp"},
+		{"no usable value at all", Config{PublicURL: "ftp://x.example", OAuth: OAuthConfig{Audience: "mcp-server"}}, ""},
+	}
+	for _, tc := range cases {
+		if got := tc.cfg.CanonicalPublicURL(); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestLoadPublicURL(t *testing.T) {
+	setRequiredEnv(t)
+	t.Setenv("PUBLIC_URL", "https://mcp.example.com/mcp")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.PublicURL != "https://mcp.example.com/mcp" || cfg.CanonicalPublicURL() != cfg.PublicURL {
+		t.Errorf("PublicURL = %q", cfg.PublicURL)
+	}
+}

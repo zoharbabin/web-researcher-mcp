@@ -14,13 +14,17 @@ import (
 )
 
 type Config struct {
-	GoogleAPIKey           string
-	GoogleCX               string
-	Search                 SearchConfig
-	Port                   int
-	OAuth                  OAuthConfig
-	AllowedOrigins         []string
-	CORSStrict             bool
+	GoogleAPIKey   string
+	GoogleCX       string
+	Search         SearchConfig
+	Port           int
+	OAuth          OAuthConfig
+	AllowedOrigins []string
+	CORSStrict     bool
+	// PublicURL is the canonical public URL of the MCP endpoint, published as the
+	// remote in the Server Card. Empty falls back to OAUTH_RESOURCE_URL, then
+	// OAUTH_AUDIENCE, when those are http(s) URLs.
+	PublicURL              string
 	HTTP                   HTTPConfig
 	CacheDir               string
 	CacheMaxMemoryMB       int
@@ -652,6 +656,7 @@ func Load() (*Config, error) {
 		// or CORS_STRICT=false to restore the legacy reflect-any-Origin behavior.
 		// HTTP/browser-only — STDIO and backend-to-backend clients are unaffected.
 		CORSStrict: envBool("CORS_STRICT", true),
+		PublicURL:  os.Getenv("PUBLIC_URL"),
 		HTTP: HTTPConfig{
 			ReadHeaderTimeout: envDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
 			ReadTimeout:       envDuration("HTTP_READ_TIMEOUT", 30*time.Second),
@@ -1022,4 +1027,16 @@ func parseLogLevel(s string) slog.Level {
 	default:
 		return slog.LevelInfo
 	}
+}
+
+// CanonicalPublicURL returns the public URL of the MCP endpoint: PUBLIC_URL,
+// else OAUTH_RESOURCE_URL, else OAUTH_AUDIENCE, taking the first that is an
+// absolute http(s) URL. It returns "" when none is.
+func (c *Config) CanonicalPublicURL() string {
+	for _, v := range []string{c.PublicURL, c.OAuth.ResourceURL, c.OAuth.Audience} {
+		if u, err := url.Parse(v); err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return v
+		}
+	}
+	return ""
 }
