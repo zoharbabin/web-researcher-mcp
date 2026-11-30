@@ -30,9 +30,9 @@ import (
 const defaultCorroborationResults = 5
 
 type verifyRecommendationInput struct {
-	Recommendations         []recommendationItem `json:"recommendations" jsonschema:"Array of recommendations to audit. Each has: title (the recommendation), url (optional), author (optional), authorBio (optional). At least 1 required."`
-	Claim                   string               `json:"claim,omitempty" jsonschema:"Optional claim or context describing what the recommendation list is about (e.g. 'best e-commerce platforms for small businesses'). When set, triggers corroboration searches across independent journalism and tech sources to surface agreement/disagreement with each recommendation."`
-	NumCorroborationResults int                  `json:"numCorroborationResults,omitempty" jsonschema:"Number of search results to fetch per lens per recommendation when claim is set. Default 5, max 10."`
+	Recommendations         []recommendationItem `json:"recommendations" jsonschema:"Recommendations to audit, at least 1. Each has title (required), url, author, authorBio."`
+	Claim                   string               `json:"claim,omitempty" jsonschema:"Optional claim or context for the list (e.g. 'best e-commerce platforms for small businesses'). Triggers corroboration searches on independent journalism and tech sources."`
+	NumCorroborationResults int                  `json:"numCorroborationResults,omitempty" jsonschema:"Search results per lens per recommendation when claim is set. Default 5, max 10."`
 }
 
 type recommendationItem struct {
@@ -86,7 +86,7 @@ type recommendationResult struct {
 func registerVerifyRecommendation(srv *mcp.Server, deps Dependencies) {
 	addTool(srv, &mcp.Tool{
 		Name:         "verify_recommendation",
-		Description:  "Audit an AI recommendation list against anti-sloptimization signals. Given a list of recommended items (products, services, articles), returns per-item evidence: self-promotion patterns (a brand ranking itself first), conflicts of interest (author employed by the recommended company), domain reputation (is this a known trustworthy source), link liveness, and — when a claim is provided — corroboration searches across independent journalism and tech sources that show how widely each recommendation is independently endorsed or contested. Flags suspect recommendations so you can decide whether the list is gaming you or genuinely helpful. Built for catching GEO (Generative Engine Optimization) and brand-favoring listicles. Use alongside web_search + verify_citation to audit sources and claims.",
+		Description:  "Audit an AI recommendation list for anti-sloptimization signals. Given recommended items (products, services, articles), returns per-item evidence: self-promotion (a brand ranking itself first), conflicts of interest (author employed by the recommended company), domain reputation, link liveness, and, with a claim, corroboration searches across independent journalism and tech sources showing how widely each item is endorsed or contested. Flags suspect items so you can judge whether the list is gaming you. Built to catch GEO and brand-favoring listicles. Use alongside web_search and verify_citation.",
 		Annotations:  readOnlyAnnotations(true, true),
 		OutputSchema: verifyRecommendationOutputSchema,
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, input verifyRecommendationInput) (*mcp.CallToolResult, any, error) {
@@ -614,11 +614,11 @@ var verifyRecommendationOutputSchema = map[string]any{
 					"title":                    map[string]any{"type": "string", "description": "The recommended item (echoed)."},
 					"url":                      map[string]any{"type": "string", "description": "URL of the recommendation (echoed when provided)."},
 					"author":                   map[string]any{"type": "string", "description": "Author name (echoed when provided)."},
-					"selfPromotionSignal":      map[string]any{"type": "object", "description": "Present when the linked page is a ranking list that places its own host's brand first (e.g. a brand blog ranking itself #1). Detected by fetching the URL."},
-					"corporateOwnershipSignal": map[string]any{"type": "object", "description": "Present when lexical self-promotion was not detected but a Wikidata P749 lookup found the domain brand is owned by a distinct corporate parent (e.g. marketo.com → owner \"Adobe Inc.\"). Evidence only. Results are cached 7 days."},
+					"selfPromotionSignal":      map[string]any{"type": "object", "description": "Set when the linked page ranks its own host's brand first (found by fetching the URL)."},
+					"corporateOwnershipSignal": map[string]any{"type": "object", "description": "Wikidata P749: brand owned by another parent (e.g. marketo.com, Adobe). Evidence only; cached 7 days."},
 					"conflictOfInterest": map[string]any{
 						"type":        "object",
-						"description": "Present when the author has a detected financial stake in the recommended entity. Employment / funding / equity connections." + languageHeuristicCaveat,
+						"description": "Author's detected financial stake in the recommended entity (employment, funding, equity)." + languageHeuristicCaveat,
 						"properties": map[string]any{
 							"detected":          map[string]any{"type": "boolean"},
 							"authorAffiliation": map[string]any{"type": "string"},
@@ -630,16 +630,16 @@ var verifyRecommendationOutputSchema = map[string]any{
 					},
 					"domainReputation": map[string]any{
 						"type":        "object",
-						"description": "Domain reputation when the URL host is in the known sources dataset. Omitted for unlisted hosts.",
+						"description": "Domain reputation, when the host is in the known-sources dataset.",
 					},
-					"linkLive":    map[string]any{"type": "boolean", "description": "True only when the URL resolves (2xx/3xx HTTP) on the requested page. False does not mean dead: check linkOutcome."},
+					"linkLive":    map[string]any{"type": "boolean", "description": "True only when the URL resolved (2xx/3xx) on the requested page. False is not necessarily dead: see linkOutcome."},
 					"httpStatus":  map[string]any{"type": "integer", "description": "Live HTTP status for the URL (0 = no HTTP response; see linkFailure)."},
-					"linkOutcome": map[string]any{"type": "string", "enum": []any{"live", "dead", "blocked", "redirected_to_root", "unreachable"}, "description": "Link-check result. live = resolved on the requested page (the only outcome that confirms existence); dead = HTTP error or DNS failure (evidence of absence); blocked = 403/429/503, the server refused the check so existence is unknown; redirected_to_root = a deep URL ended at a site root or generic landing page (page likely removed); unreachable = no HTTP response (timeout, reset, refused, TLS), which may be temporary. Only dead gets the dead_link flag."},
+					"linkOutcome": map[string]any{"type": "string", "enum": []any{"live", "dead", "blocked", "redirected_to_root", "unreachable"}, "description": "live = resolved (only this confirms existence); dead = HTTP error or DNS failure; blocked = 403/429/503 (unknown); redirected_to_root = deep URL landed on a root/landing page (likely removed); unreachable = no response (maybe temporary). Only dead gets dead_link."},
 					"finalUrl":    map[string]any{"type": "string", "description": "URL the link ended at after redirects. Present only when it differs from the input URL."},
 					"linkFailure": map[string]any{"type": "string", "enum": []any{"dns_failure", "timeout", "connection_reset", "connection_refused", "tls_error", "ssrf_blocked", "other"}, "description": "Why no HTTP response arrived (httpStatus 0)."},
 					"corroborationSearches": map[string]any{
 						"type":        "array",
-						"description": "Present when the `claim` field was supplied. One entry per corroboration lens, selected by classifying the claim/title text: generic/tech/product claims search {news, tech}; claims about corporate/government/legal/financial matters additionally search {investigative_records} (gov/public-record/filing sources — sec.gov, courtlistener.com, data.gov, ...). Shows whether independent sources agree, disagree, or are silent about this recommendation in the context of the claim.",
+						"description": "With `claim`: one entry per lens. Generic claims use {news, tech}; corporate/government/legal/financial add {investigative_records}. Shows whether independent sources agree, disagree or are silent.",
 						"items": map[string]any{
 							"type": "object",
 							"properties": map[string]any{
@@ -647,13 +647,13 @@ var verifyRecommendationOutputSchema = map[string]any{
 								"lens":          map[string]any{"type": "string", "description": "Lens name used (e.g. 'news', 'tech', 'investigative_records')."},
 								"resultCount":   map[string]any{"type": "integer", "description": "Total results returned by the search."},
 								"agreeCount":    map[string]any{"type": "integer", "description": "Results whose snippet addresses the recommendation positively in context of the claim."},
-								"disagreeCount": map[string]any{"type": "integer", "description": "Results whose snippet or title contradicts or does not address the recommendation." + languageHeuristicCaveat},
-								"silentCount":   map[string]any{"type": "integer", "description": "Results that mention the item but neither agree nor disagree with the claim context." + languageHeuristicCaveat},
-								"topResults":    map[string]any{"type": "array", "description": "Enriched search results including claimSignal and sourceReputation per result." + languageHeuristicCaveat},
+								"disagreeCount": map[string]any{"type": "integer", "description": "Results whose snippet or title contradicts or ignores the recommendation." + languageHeuristicCaveat},
+								"silentCount":   map[string]any{"type": "integer", "description": "Results that mention the item but neither agree nor disagree." + languageHeuristicCaveat},
+								"topResults":    map[string]any{"type": "array", "description": "Results with claimSignal and sourceReputation." + languageHeuristicCaveat},
 								"flags": map[string]any{
 									"type":        "array",
 									"items":       map[string]any{"type": "string", "enum": []any{"lens_restriction_unreliable"}},
-									"description": "'lens_restriction_unreliable' fires when the search provider returned one or more results outside this lens's domain allowlist — evidence it ignored or mis-parsed the site: OR restriction. Those off-allowlist results are dropped and never tallied into agree/disagree/silent.",
+									"description": "lens_restriction_unreliable = provider returned results outside the lens's domain allowlist (dropped, not tallied).",
 								},
 							},
 						},
@@ -674,7 +674,7 @@ var verifyRecommendationOutputSchema = map[string]any{
 		"aggregateFlags": map[string]any{
 			"type":        "array",
 			"items":       map[string]any{"type": "string", "enum": []any{"no_independent_corroboration"}},
-			"description": "Aggregate flags across all recommendations (present only when `claim` was given). 'no_independent_corroboration' fires when zero results across all lenses agreed with any recommendation — a strong signal the list may be AI-generated or sponsored without independent validation.",
+			"description": "With `claim`: no_independent_corroboration = no lens result agreed with any recommendation (list may be AI-generated or sponsored).",
 		},
 		"trust": trustUntrustedExternal,
 	},

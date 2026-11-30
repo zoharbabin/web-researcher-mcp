@@ -25,16 +25,16 @@ import (
 type bibliographySource struct {
 	URL    string `json:"url" jsonschema:"Source URL (required for an entry to be included)."`
 	Title  string `json:"title,omitempty" jsonschema:"Title of the work."`
-	Author string `json:"author,omitempty" jsonschema:"Author(s); separate multiple with ';' or ' and '. First surname is used for the BibTeX cite key."`
+	Author string `json:"author,omitempty" jsonschema:"Author(s), separated by ';' or ' and '. First surname makes the BibTeX key."`
 	Site   string `json:"site,omitempty" jsonschema:"Publication, site, or journal name."`
 	Date   string `json:"date,omitempty" jsonschema:"Publication date or year (used for the year field / cite key)."`
-	DOI    string `json:"doi,omitempty" jsonschema:"Digital Object Identifier (e.g. 10.1038/nature12373). Emitted into bibtex/ris/csl-json so a reference manager keeps the persistent id. Pass academic_search/citation_graph results' doi here."`
+	DOI    string `json:"doi,omitempty" jsonschema:"DOI (e.g. 10.1038/nature12373); kept in bibtex/ris/csl-json. Pass academic_search/citation_graph dois."`
 }
 
 type formatBibliographyInput struct {
-	Style     string               `json:"style,omitempty" jsonschema:"Citation style. Default: apa. apa/mla are human-readable; bibtex/ris/csl-json are reference-manager interchange formats."`
-	SessionID string               `json:"sessionId,omitempty" jsonschema:"Build the bibliography from this sequential_search session's recorded sources. Provide this OR sources."`
-	Sources   []bibliographySource `json:"sources,omitempty" jsonschema:"Explicit list of sources to format. Provide this OR sessionId. Each needs at least a url."`
+	Style     string               `json:"style,omitempty" jsonschema:"Default apa. apa/mla are readable; bibtex/ris/csl-json are manager interchange formats."`
+	SessionID string               `json:"sessionId,omitempty" jsonschema:"Use this sequential_search session's sources. Provide this OR sources."`
+	Sources   []bibliographySource `json:"sources,omitempty" jsonschema:"Sources to format, each with at least a url. Provide this OR sessionId."`
 }
 
 func registerFormatBibliography(srv *mcp.Server, deps Dependencies) {
@@ -42,7 +42,7 @@ func registerFormatBibliography(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["style"].Enum = bibStyleEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "format_bibliography",
-		Description:  "Turn a set of sources into a formatted bibliography. Choose a human-readable style (apa, mla) or a reference-manager interchange format (bibtex, ris, csl-json) that imports straight into Zotero, EndNote, or Mendeley. Give it either a sequential_search sessionId (it uses the session's recorded sources) or an explicit list of sources (url, title, author, site, date, doi) — for example the results of academic_search or citation_graph (pass their doi so the persistent id survives). Entries are de-duplicated by URL and ordered deterministically, so the same inputs always produce byte-identical output (no network, no timestamps). Read-only and idempotent. Use research_export for the full narrative report and verify_citation to confirm a citation before you rely on it; this builds the citations section. Returns the bibliography as a single string plus the entry count.",
+		Description:  "Turn sources into a formatted bibliography: apa, mla, or an import format (bibtex, ris, csl-json) for Zotero, EndNote or Mendeley. Give a sequential_search sessionId (its recorded sources) or an explicit list of sources (url, title, author, site, date, doi), e.g. from academic_search or citation_graph (pass doi so the id survives). De-duplicated by URL and ordered deterministically: same input, byte-identical output (no network, no timestamps). Read-only, idempotent. Use research_export for the full report and verify_citation to check a citation first. Returns one string plus the entry count.",
 		Annotations:  readOnlyAnnotations(true, false),
 		InputSchema:  inputSchema,
 		OutputSchema: formatBibliographyOutputSchema,

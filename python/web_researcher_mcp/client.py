@@ -442,7 +442,7 @@ class WebResearcherClient:
         year_from: int = None,
         year_to: int = None,
     ) -> AcademicSearchResponse:
-        """Search peer-reviewed papers and scholarly literature using plain natural language — no special syntax needed"""
+        """Search peer-reviewed papers in plain natural language"""
         d = await self._call_tool(
             "academic_search",
             {
@@ -464,7 +464,7 @@ class WebResearcherClient:
         self,
         url: str,
     ) -> ArchiveSourceResponse:
-        """Capture a fresh Internet Archive (Wayback Machine) snapshot of a URL via Save Page Now, so a source you intend to cite stays verifiable if the page later changes or disappears"""
+        """Capture a fresh Internet Archive (Wayback) snapshot of a URL with Save Page Now, so a source you cite stays verifiable"""
         d = await self._call_tool(
             "archive_source",
             {
@@ -479,7 +479,7 @@ class WebResearcherClient:
         format: str = None,
         sessionId: str = None,
     ) -> AuditBibliographyResponse:
-        """Audit a whole bibliography before you rely on it — paste a CSL-JSON, RIS, or BibTeX document (what format_bibliography exports), give an explicit list of references, or point at a sequential_search session, and this checks EVERY entry: does it exist, is it retracted, and does its link still resolve"""
+        """Audit a whole bibliography: paste CSL-JSON, RIS or BibTeX (what format_bibliography exports), give explicit entries, or point at a sequential_search session"""
         d = await self._call_tool(
             "audit_bibliography",
             {
@@ -501,7 +501,7 @@ class WebResearcherClient:
         sort_by: str = None,
         topic: str = None,
     ) -> AwesomeListSearchResponse:
-        """Search the ecosyste"""
+        """Search ecosyste"""
         d = await self._call_tool(
             "awesome_list_search",
             {
@@ -524,7 +524,7 @@ class WebResearcherClient:
         sessionId: str = None,
         url: str = None,
     ) -> BrandResearchResponse:
-        """Research a company's complete brand identity — colors, logos, typography, tone of voice, and social handles — from any domain or company name"""
+        """Research a company's brand identity (colors, logos, typography, tone of voice, social handles) from a domain or company name"""
         d = await self._call_tool(
             "brand_research",
             {
@@ -545,7 +545,7 @@ class WebResearcherClient:
         provider: str = None,
         sessionId: str = None,
     ) -> CitationGraphResponse:
-        """Map a paper's citation neighborhood: find the works that cite it (forward) and the works it cites (backward), starting from a DOI or title"""
+        """Map a paper's citation neighborhood from a DOI or title: works that cite it (forward) and works it cites (backward)"""
         d = await self._call_tool(
             "citation_graph",
             {
@@ -593,7 +593,7 @@ class WebResearcherClient:
         phases: Optional[list] = None,
         sessionId: str = None,
     ) -> CompanyReconResponse:
-        """OSINT company reconnaissance with typed structured output: Certificate Transparency log SANs (crt"""
+        """OSINT company recon with typed output: Certificate Transparency SANs (crt"""
         d = await self._call_tool(
             "company_recon",
             {
@@ -616,7 +616,7 @@ class WebResearcherClient:
         series_id: str = None,
         units: str = None,
     ) -> EconSearchResponse:
-        """Look up macroeconomic and development data"""
+        """Look up macroeconomic and development data: FRED (800K+ US series: GDP, CPI, unemployment, rates), World Bank (global indicators), OECD (national accounts, prices, labour, trade), Eurostat"""
         d = await self._call_tool(
             "econ_search",
             {
@@ -644,7 +644,7 @@ class WebResearcherClient:
         sessionId: str = None,
         ticker: str = None,
     ) -> FilingSearchResponse:
-        """Search SEC filings — the authoritative primary source for US public-company disclosures (10-K, 10-Q, 8-K, S-1, DEF 14A, and more)"""
+        """Search SEC filings, the primary source for US public-company disclosures (10-K, 10-Q, 8-K, S-1, DEF 14A,"""
         d = await self._call_tool(
             "filing_search",
             {
@@ -666,7 +666,7 @@ class WebResearcherClient:
         sources: Optional[list] = None,
         style: str = None,
     ) -> FormatBibliographyResponse:
-        """Turn a set of sources into a formatted bibliography"""
+        """Turn sources into a formatted bibliography: apa, mla, or an import format (bibtex, ris, csl-json) for Zotero, EndNote or Mendeley"""
         d = await self._call_tool(
             "format_bibliography",
             {
@@ -678,7 +678,7 @@ class WebResearcherClient:
         return FormatBibliographyResponse.from_dict(d)
     async def get_my_analytics(
         self,) -> GetMyAnalyticsResponse:
-        """Return YOUR OWN usage analytics (which tools you used such as web_search or sequential_search, counts, first/last seen) for this tenant"""
+        """Return YOUR OWN usage analytics (tools used such as web_search or sequential_search, counts, first/last seen) for this tenant"""
         d = await self._call_tool(
             "get_my_analytics",
             {
@@ -691,7 +691,7 @@ class WebResearcherClient:
         sessionId: str,
         stepId: int = None,
     ) -> GetResearchSessionResponse:
-        """Recover a sequential_search research session after context loss"""
+        """Recover a sequential_search session after context loss: the summary, a one-line index of every step, and the last 3 steps in full (`lastSteps`)"""
         d = await self._call_tool(
             "get_research_session",
             {
@@ -714,7 +714,7 @@ class WebResearcherClient:
         size: str = None,
         type: str = None,
     ) -> ImageSearchResponse:
-        """Find images on the web matching your description"""
+        """Find images matching a description"""
         d = await self._call_tool(
             "image_search",
             {
@@ -742,7 +742,7 @@ class WebResearcherClient:
         provider: str = None,
         sessionId: str = None,
     ) -> LegalSearchResponse:
-        """Search US court opinions (federal and state) for case-law research and precedent tracing"""
+        """Search US court opinions (federal and state) for case law and precedent"""
         d = await self._call_tool(
             "legal_search",
             {
@@ -769,7 +769,7 @@ class WebResearcherClient:
         sessionId: str = None,
         units: str = None,
     ) -> LocalSearchResponse:
-        """Search for physical places (restaurants, shops, services, points of interest) by local intent query"""
+        """Search for physical places (restaurants, shops, services, points of interest) by local intent"""
         d = await self._call_tool(
             "local_search",
             {
@@ -791,7 +791,7 @@ class WebResearcherClient:
         limit: int = None,
         topic: str = None,
     ) -> MemoryRecallResponse:
-        """Recall findings YOU previously saved with memory_save, across sessions (optionally filtered by topic)"""
+        """Recall findings YOU saved with memory_save, across sessions (optionally by topic)"""
         d = await self._call_tool(
             "memory_recall",
             {
@@ -807,7 +807,7 @@ class WebResearcherClient:
         topic: str = None,
         url: str = None,
     ) -> MemorySaveResponse:
-        """Save a research finding to YOUR long-term memory so it can be recalled in future sessions (unlike sequential_search sessions, which expire after 4 hours)"""
+        """Save a research finding to YOUR long-term memory for future sessions (sequential_search sessions expire after 4 hours)"""
         d = await self._call_tool(
             "memory_save",
             {
@@ -834,7 +834,7 @@ class WebResearcherClient:
         sessionId: str = None,
         text: str = None,
     ) -> MonarchSearchResponse:
-        """Query the Monarch Initiative biomedical knowledge graph: rank diseases and genes by phenotype similarity (semsim), look up disease/gene/phenotype entities, and traverse gene-disease-phenotype associations"""
+        """Query the Monarch Initiative biomedical knowledge graph: rank diseases and genes by phenotype similarity (semsim), look up disease/gene/phenotype entities, traverse gene-disease-phenotype associations"""
         d = await self._call_tool(
             "monarch_search",
             {
@@ -859,7 +859,7 @@ class WebResearcherClient:
         query: str,
         provider: str = None,
     ) -> MonitorQueryCheckResponse:
-        """Check a query saved with monitor_query_save for new results since the last check (or since it was saved, on the first check)"""
+        """Check a query saved with monitor_query_save for results new since the last check (or since saving)"""
         d = await self._call_tool(
             "monitor_query_check",
             {
@@ -874,7 +874,7 @@ class WebResearcherClient:
         provider: str = None,
         ttl_days: int = None,
     ) -> MonitorQuerySaveResponse:
-        """Save a search query to monitor for new results over time"""
+        """Save a search query to watch for new results"""
         d = await self._call_tool(
             "monitor_query_save",
             {
@@ -897,7 +897,7 @@ class WebResearcherClient:
         sort_by: str = None,
         time_range: str = None,
     ) -> NewsSearchResponse:
-        """Find recent news articles on any topic, returning each article's headline, source, publish time, and snippet"""
+        """Find recent news articles: headline, source, publish time, snippet"""
         d = await self._call_tool(
             "news_search",
             {
@@ -919,7 +919,7 @@ class WebResearcherClient:
         identifier: str,
         max_length: int = None,
     ) -> PaperFulltextResponse:
-        """Retrieve the full text of an academic paper from its DOI, arXiv ID, Semantic Scholar paper ID, or a direct URL — one call instead of chaining academic_search then scrape_page"""
+        """Retrieve an academic paper's full text from a DOI, arXiv ID, Semantic Scholar ID or direct URL, in one call instead of academic_search then scrape_page"""
         d = await self._call_tool(
             "paper_fulltext",
             {
@@ -942,7 +942,7 @@ class WebResearcherClient:
         year_from: int = None,
         year_to: int = None,
     ) -> PatentSearchResponse:
-        """Search patents for prior art, competitive landscape mapping, or to look up a specific patent"""
+        """Search patents for prior art, competitive landscape or a specific patent"""
         d = await self._call_tool(
             "patent_search",
             {
@@ -966,7 +966,7 @@ class WebResearcherClient:
         format: str = None,
         verify_links: bool = False,
     ) -> ResearchExportResponse:
-        """Export a completed sequential_search session as a shareable report"""
+        """Export a sequential_search session as a shareable report: markdown (goal, every step with reasoning and confidence, knowledge gaps, numbered sources) or json (full structured session)"""
         d = await self._call_tool(
             "research_export",
             {
@@ -984,7 +984,7 @@ class WebResearcherClient:
         timeout_secs: int = None,
         use_cache: Optional[bool] = None,
     ) -> ResearchPanelResponse:
-        """Ask the same research question to a panel of independently configured LLMs (auto-detected from configured credentials: OpenRouter, direct OpenAI/Anthropic/Google keys, AWS Bedrock, or local Ollama/LM Studio) and compare their answers"""
+        """Ask one research question to a panel of independently configured LLMs (auto-detected from credentials: OpenRouter, OpenAI/Anthropic/Google keys, AWS Bedrock, local Ollama/LM Studio) and compare answers"""
         d = await self._call_tool(
             "research_panel",
             {
@@ -1006,7 +1006,7 @@ class WebResearcherClient:
         sessionId: str = None,
         anonymous: bool = False,
     ) -> ScrapePageResponse:
-        """Read a single URL and get back its content — web pages (including JavaScript-heavy sites), PDFs, Word/PowerPoint files, YouTube transcripts, Hacker News item/user/list pages (read natively via the HN API), GitHub README/file/gist pages (read natively via the GitHub API), and Bluesky posts and profiles (bsky"""
+        """Read one URL and get its content plus a ready citation: web pages (incl"""
         d = await self._call_tool(
             "scrape_page",
             {
@@ -1033,7 +1033,7 @@ class WebResearcherClient:
         sessionId: str = None,
         total_max_length: int = None,
     ) -> SearchAndScrapeResponse:
-        """Search the web and read the full content from the top results, all in one step"""
+        """Search the web and read the full content of the top results in one step: merges sources, removes duplicates, scores each for quality and relevance"""
         d = await self._call_tool(
             "search_and_scrape",
             {
@@ -1070,7 +1070,7 @@ class WebResearcherClient:
         sessionSummary: str = None,
         totalStepsEstimate: int = None,
     ) -> SequentialSearchResponse:
-        """Keep track of a multi-step research project"""
+        """Track a multi-step research project: record what you found at each step, open questions and alternative angles (branching)"""
         d = await self._call_tool(
             "sequential_search",
             {
@@ -1114,7 +1114,7 @@ class WebResearcherClient:
         self,
         domain: str,
     ) -> SiteLogoutResponse:
-        """Forget the saved login for a site (saved earlier with site_login): deletes the stored cookies and the saved browser profile for that site's registrable domain"""
+        """Forget the saved login for a site (from site_login): deletes the stored cookies and saved browser profile for that site's registrable domain"""
         d = await self._call_tool(
             "site_logout",
             {
@@ -1127,7 +1127,7 @@ class WebResearcherClient:
         citation: str,
         claim: str = None,
     ) -> VerifyCitationResponse:
-        """Verify a citation before you rely on it — confirm it actually exists, matches a real record, hasn't been retracted, and still resolves"""
+        """Verify a citation before you rely on it: does it exist, match a real record, avoid retraction, and still resolve"""
         d = await self._call_tool(
             "verify_citation",
             {
@@ -1142,7 +1142,7 @@ class WebResearcherClient:
         claim: str = None,
         numCorroborationResults: int = None,
     ) -> VerifyRecommendationResponse:
-        """Audit an AI recommendation list against anti-sloptimization signals"""
+        """Audit an AI recommendation list for anti-sloptimization signals"""
         d = await self._call_tool(
             "verify_recommendation",
             {
@@ -1169,7 +1169,7 @@ class WebResearcherClient:
         sites: Optional[list] = None,
         time_range: str = None,
     ) -> WebSearchResponse:
-        """Search the web and get a list of relevant pages with titles and snippets — without reading the full page content"""
+        """Search the web and get relevant pages with titles and snippets, without reading page content"""
         d = await self._call_tool(
             "web_search",
             {
@@ -1197,7 +1197,7 @@ class WebResearcherClient:
         tags: Optional[list] = None,
         url: str = None,
     ) -> WorkspaceContributeResponse:
-        """Share a research finding into a shared team workspace (a COPY is stored with your attribution — never a live link to your private data)"""
+        """Share a research finding into a team workspace (a COPY with your attribution, never a live link to your private data)"""
         d = await self._call_tool(
             "workspace_contribute",
             {
@@ -1212,7 +1212,7 @@ class WebResearcherClient:
         self,
         workspace_id: str,
     ) -> WorkspaceReadResponse:
-        """Read the shared findings in a team workspace you belong to (contributed by members via workspace_contribute, each with attribution)"""
+        """Read shared findings in a team workspace you belong to (from workspace_contribute, with attribution)"""
         d = await self._call_tool(
             "workspace_read",
             {

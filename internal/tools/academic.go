@@ -42,17 +42,17 @@ var sourceToSites = map[string][]string{
 }
 
 type academicSearchInput struct {
-	Query      string `json:"query" jsonschema:"Research topic or paper title to search for. Use technical terms and specific concepts for best results.,required"`
+	Query      string `json:"query" jsonschema:"Research topic or paper title. Technical terms and specific concepts work best.,required"`
 	NumResults int    `json:"num_results,omitempty" jsonschema:"Number of papers to return (1-10, default: 5)."`
 	YearFrom   int    `json:"year_from,omitempty" jsonschema:"Only include papers published in or after this year (e.g. 2020)."`
 	YearTo     int    `json:"year_to,omitempty" jsonschema:"Only include papers published in or before this year (e.g. 2024)."`
 	Source     string `json:"source,omitempty" jsonschema:"Restrict to an academic source. Default: all."`
-	PDFOnly    bool   `json:"pdf_only,omitempty" jsonschema:"Only return papers with direct PDF links (default: false). Useful when you plan to scrape the full paper."`
+	PDFOnly    bool   `json:"pdf_only,omitempty" jsonschema:"Only papers with direct PDF links (default false)."`
 	SortBy     string `json:"sort_by,omitempty" jsonschema:"Sort order (date = newest first). Default: relevance."`
-	Provider   string `json:"provider,omitempty" jsonschema:"Force a specific provider (academic, or a web-search fallback). scholarapi is paid/full-text and only used when explicitly requested — never by automatic selection. Omit to use automatic selection (recommended)."`
+	Provider   string `json:"provider,omitempty" jsonschema:"Force a provider. scholarapi is paid/full-text and used only when requested. Omit for automatic selection (recommended)."`
 	OpenAccess bool   `json:"open_access,omitempty" jsonschema:"Only return open-access papers with free full-text (default: false)."`
-	FullText   bool   `json:"full_text,omitempty" jsonschema:"Fetch PMC full text for open-access biomedical articles with a PubMed Central ID (default: false). Only effective when the pubmed provider is active. Substantially increases response time."`
-	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. Sources are automatically recorded for recovery after context loss."`
+	FullText   bool   `json:"full_text,omitempty" jsonschema:"Fetch PMC full text for open-access biomedical articles with a PMCID (default false). Only with the pubmed provider; slower."`
+	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; sources are recorded there."`
 }
 
 func registerAcademicSearch(srv *mcp.Server, deps Dependencies) {
@@ -62,7 +62,7 @@ func registerAcademicSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = academicProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "academic_search",
-		Description:  "Search peer-reviewed papers and scholarly literature using plain natural language — no special syntax needed. Each result includes the paper's title, authors, journal, year, abstract, citation count, and a PDF link when one is available. Abstracts are cut at 1,500 characters (a cut one ends in \"...\"), and results from Exa, or from CORE when it has no abstract, carry a page excerpt instead of an abstract. To read a whole paper, call paper_fulltext with the result's doi, or its url. Reach for this for literature reviews, prior-art research, and finding citations; use web_search for non-academic content or news_search for current events. Results can be narrowed by year, source, or access type. Returns structured JSON, with recovery hints when nothing matches. Results stay fresh for 1 hour.",
+		Description:  "Search peer-reviewed papers in plain natural language. Each result has title, authors, journal, year, abstract, citation count and a PDF link when available. Abstracts are cut at 1,500 characters (cut ones end in \"...\"); Exa results, and CORE results without an abstract, carry a page excerpt instead. To read a whole paper, call paper_fulltext with the result's doi or url. Use for literature reviews, prior art and finding citations; use web_search for non-academic content, news_search for current events. Narrow by year, source or access type. Returns recovery hints when nothing matches. Fresh for 1 hour.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: academicSearchOutputSchema,

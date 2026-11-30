@@ -63,13 +63,13 @@ func monitorIndexKey(userID string) string {
 
 type monitorQuerySaveInput struct {
 	Query    string `json:"query" jsonschema:"The search query to monitor (1-500 chars),required"`
-	Provider string `json:"provider,omitempty" jsonschema:"Search provider. Must match what you pass to monitor_query_check. Leave empty for the configured default."`
-	TTLDays  int    `json:"ttl_days,omitempty" jsonschema:"Days to retain this monitor (1-90, default 30). After expiry it is silently dropped."`
+	Provider string `json:"provider,omitempty" jsonschema:"Search provider; must match monitor_query_check. Empty = default."`
+	TTLDays  int    `json:"ttl_days,omitempty" jsonschema:"Retention days (1-90, default 30); then silently dropped."`
 }
 
 type monitorQueryCheckInput struct {
 	Query    string `json:"query" jsonschema:"The query to check — must match the query passed to monitor_query_save,required"`
-	Provider string `json:"provider,omitempty" jsonschema:"Provider to use — must match the provider used in monitor_query_save (or both empty for the default)."`
+	Provider string `json:"provider,omitempty" jsonschema:"Provider; must match monitor_query_save (or both empty for default)."`
 }
 
 // loadMonitorIndex returns the set of store keys owned by userID (best-effort;
@@ -97,7 +97,7 @@ func registerMonitorQuerySave(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "monitor_query_save",
-		Description:  "Save a search query to monitor for new results over time. Runs the query once now and records the results as the baseline — nothing is reported as \"new\" until you call monitor_query_check later. Opt-in and consent-gated: persists only if query monitoring is enabled and you have consented to the 'monitoring' purpose. Bounded to 100 monitors per user and a max 90-day retention. There are no background jobs — you must call monitor_query_check yourself to see what changed.",
+		Description:  "Save a search query to watch for new results. Runs it once now and stores the results as the baseline; nothing is \"new\" until you call monitor_query_check. Opt-in and consent-gated: needs query monitoring enabled and the 'monitoring' purpose consent. Max 100 monitors per user, 90-day retention. No background jobs: call monitor_query_check yourself.",
 		Annotations:  writeAnnotations(false),
 		InputSchema:  inputSchema,
 		OutputSchema: monitorQuerySaveOutputSchema,
@@ -195,7 +195,7 @@ func registerMonitorQueryCheck(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "monitor_query_check",
-		Description:  "Check a query saved with monitor_query_save for new results since the last check (or since it was saved, on the first check). Re-runs the query live and returns only results whose URL hasn't been seen before, then updates the baseline — calling this twice in a row with no upstream change returns zero new results the second time. Opt-in and consent-gated: requires 'monitoring' purpose consent. Returns status \"not_found\" if the query/provider pair was never saved.",
+		Description:  "Check a query saved with monitor_query_save for results new since the last check (or since saving). Re-runs the query live, returns only URLs not seen before, then updates the baseline (a second call with no upstream change returns zero). Opt-in and consent-gated: needs 'monitoring' consent. Returns status \"not_found\" if the query/provider pair was never saved.",
 		Annotations:  readOnlyAnnotations(false, true),
 		InputSchema:  inputSchema,
 		OutputSchema: monitorQueryCheckOutputSchema,

@@ -37,7 +37,7 @@ const (
 )
 
 type webSearchInput struct {
-	Query        string   `json:"query" jsonschema:"The search query text (1-500 chars). Be specific with key terms and qualifiers for better results.,required"`
+	Query        string   `json:"query" jsonschema:"Search query (1-500 chars). Be specific.,required"`
 	NumResults   int      `json:"num_results,omitempty" jsonschema:"Number of results to return (1-10). Default: 5. Higher values increase latency."`
 	TimeRange    string   `json:"time_range,omitempty" jsonschema:"Restrict to a time period. Omit for all-time results."`
 	Safe         string   `json:"safe,omitempty" jsonschema:"SafeSearch level. Default: medium."`
@@ -46,11 +46,11 @@ type webSearchInput struct {
 	Sites        []string `json:"sites,omitempty" jsonschema:"Restrict to a set of domains (up to 10, OR-joined), e.g. [\"stackoverflow.com\", \"github.com\"]. Cannot combine with site."`
 	ExactTerms   string   `json:"exact_terms,omitempty" jsonschema:"Phrase that must appear verbatim in results."`
 	ExcludeTerms string   `json:"exclude_terms,omitempty" jsonschema:"Terms to exclude from results (space-separated)."`
-	Country      string   `json:"country,omitempty" jsonschema:"Bias results toward a country using ISO 3166-1 alpha-2 code (e.g. US, GB). Localization strength is provider-dependent: it shifts ranking toward local results, it does not guarantee every result originates from that country."`
-	Lens         string   `json:"lens,omitempty" jsonschema:"Focus your search on trusted sites in a specific field: docs, academic, academic-extended, clinical, security, investigative_records, programming, devops, news, tech, legal, medical, finance, science, government, awesome-lists. For engineering/API questions use docs (official references) or programming (docs, tutorials, Q&A) — tech is technology news and industry journalism, not engineering documentation. Only one lens can be active at a time (overrides the site/sites parameters)."`
-	Provider     string   `json:"provider,omitempty" jsonschema:"Choose which search engine to use for this query. Leave empty to use the default. Returns an error if the chosen provider isn't set up."`
-	SessionID    string   `json:"sessionId,omitempty" jsonschema:"Link results to a sequential_search session. Sources are automatically recorded in the session for recovery after context loss."`
-	Claim        string   `json:"claim,omitempty" jsonschema:"When you are checking a specific claim, set claim. Each result is evaluated against its title, snippet, and extra snippets and gains a claimSignal (the most claim-relevant sentence found), so you can choose which pages to read; for full-text evidence use search_and_scrape with claim. Evidence only — the server never decides supports/contradicts."`
+	Country      string   `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. US, GB) to bias ranking; strength varies by provider, results may still come from elsewhere."`
+	Lens         string   `json:"lens,omitempty" jsonschema:"Search trusted sites for a field: docs, academic, academic-extended, clinical, security, investigative_records, programming, devops, news, tech, legal, medical, finance, science, government, awesome-lists. Engineering/API questions: docs (official references) or programming (docs, tutorials, Q&A); tech is industry news. One lens at a time; overrides site/sites."`
+	Provider     string   `json:"provider,omitempty" jsonschema:"Search engine to use. Empty = default. Errors if not configured."`
+	SessionID    string   `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; sources are recorded there."`
+	Claim        string   `json:"claim,omitempty" jsonschema:"Set when checking a specific claim. Each result gains a claimSignal (its most claim-relevant sentence) to help pick pages to read; for full-text evidence use search_and_scrape with claim. Evidence only, never a verdict."`
 }
 
 func registerWebSearch(srv *mcp.Server, deps Dependencies) {
@@ -60,7 +60,7 @@ func registerWebSearch(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["provider"].Enum = webProviderEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "web_search",
-		Description:  "Search the web and get a list of relevant pages with titles and snippets — without reading the full page content. Narrow results to one domain with the site parameter. When the question belongs to a field (docs, security, government, academic, and so on), set lens to search trusted sites for that field (see the lens parameter for the full list). Use search_and_scrape if you need full page text, news_search for current events, or academic_search for research papers. Results stay fresh for 30 minutes; use time_range to get more recent results. Snippets are not the full source — use scrape_page before asserting a claim. Zero results do not confirm a fact is false.",
+		Description:  "Search the web and get relevant pages with titles and snippets, without reading page content. Use site to limit to one domain; when the question belongs to a field (docs, security, government, academic, ...), set lens to search trusted sites for it. Use search_and_scrape for full page text, news_search for current events, academic_search for papers. Fresh for 30 minutes. Snippets are not the full source: use scrape_page before asserting a claim. Zero results do not prove a fact false.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: webSearchOutputSchema,

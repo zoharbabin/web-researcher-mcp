@@ -8,6 +8,8 @@ These tools let your AI assistant search the web, read pages, find academic pape
 
 Each tool follows the pattern in `internal/tools/registry.go`: a typed input struct with `jsonschema` tags (the SDK auto-generates JSON Schema from these) and a `register*` function that calls `addTool` (`internal/tools/output_normalize.go`), a thin wrapper over `mcp.AddTool` that turns a `null` into `[]` wherever the output schema says `array`. See `internal/tools/search.go` for a representative example.
 
+Every client loads all tool definitions into context, so `tools/list` has a byte budget. `TestToolsListSizeBudget` (`internal/tools/toolslist_size_test.go`) caps each tool and the total. Keep descriptions short, and put long how-to text in a prompt or resource. A new tool needs an entry in `toolsListBudget`.
+
 ## Cache-Key Contract
 
 **Every result-affecting parameter MUST be included in a tool's cache key.** This single rule prevents an entire class of cache-collision bugs — two requests that would produce different results must never share a key (e.g. different providers, or a smaller `max_length` that would serve a later larger request a truncated body). Exception: `scrape_page` full mode caches the whole cleaned page and cuts it per request, so `offset` and `max_length` are applied after the cache read and are not in its key.
