@@ -196,6 +196,7 @@ Every doc and inline comment must reflect the current codebase exactly. No drift
 | `docs/ERROR_HANDLING.md` | Error taxonomy, LLM-facing messages, contributor patterns |
 | `docs/SECURITY_AND_COMPLIANCE.md` | Security, privacy & compliance guide (all audiences) |
 | `docs/SECURITY.md` | Technical security architecture (threat model, defense layers) |
+| `docs/MCP_COMPLIANCE.md` | MCP spec compliance matrix: each requirement, its status and the test that proves it. Update it when a protocol or auth behavior changes |
 | `docs/DEPLOYMENT.md` | Docker, K8s, client configs, env vars, admin endpoints, scaling |
 | `docs/K8S_LOCAL_DEV.md` | Standing up `deploy/k8s-local/` for local multi-pod k8s parity testing |
 | `docs/API_SETUP.md` | Getting API keys for each provider |
