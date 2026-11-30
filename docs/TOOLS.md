@@ -346,8 +346,8 @@ A bot-wall stub served at a document URL (`.pdf`, `.docx`, `.pptx`) is retried t
 **PDF text limits.** Text comes from the PDF's own text layer, so layout quirks pass through:
 
 - A word split at a line break keeps its hyphen and joins the next line (`fine-` and `tuned` become `fine-tuned`). A word split inside, such as `re-` and `sult`, reads `re-sult`.
-- TeX ligatures (`fi`, `ff`, `ffi`, `ffl`, `fl`) are restored as letters. TeX math symbols (×, −, ≤) can still appear as control characters, and a TeX opening quote can appear as a backslash.
-- Side-margin text, such as the arXiv stamp, can land inside a sentence.
+- TeX ligatures (`fi`, `ff`, `ffi`, `ffl`, `fl`) are restored as letters. For Computer Modern fonts with no Unicode map, math symbols (×, −, ≤, ∑) and the opening quote come from the font's own encoding. Other math fonts (for example MathType) can still show control characters.
+- Text that runs up or down the page, such as the arXiv stamp, is placed after the page text instead of inside a sentence.
 - Scanned PDFs have no text layer. OCR is not supported.
 
 **Typed source classification (#62).** Every scrape response (full and raw) carries three categorical fields alongside the numeric content: `sourceType` (the kind of source — derived from Schema.org `@type` / Highwire `citation_*` meta when present, else a domain heuristic, else `unknown`), `authorityTier` (`high`/`medium`/`low`, a banding of the internal authority score), and `domainCategory` (`academic`/`legal`/`medical`/`financial`/`technical`/`general`, from a domain heuristic). They let the model hedge in natural language by source type. They are best-effort hints derived from untrusted page data — treat them as signals, not guarantees. (In raw mode, with no structured-data extraction, `sourceType` falls back to the host heuristic.)

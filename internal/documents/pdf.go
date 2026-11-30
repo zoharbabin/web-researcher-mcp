@@ -132,6 +132,16 @@ func parsePDF(_ io.ReaderAt, size int64, data []byte) (string, Metadata, error) 
 
 	meta.PageCount = doc.NumPages()
 
+	// A second reader gives access to each page's font dictionaries, which
+	// the Document does not expose. Without it the TeX font fix is skipped.
+	var fontReader *pdf.Reader
+	var fontPages []pdf.Dict
+	if r, err := pdf.Open(data); err == nil {
+		if pages, err := r.Pages(); err == nil {
+			fontReader, fontPages = r, pages
+		}
+	}
+
 	var sb strings.Builder
 	for i := 0; i < doc.NumPages(); i++ {
 		page := doc.Page(i)
@@ -141,6 +151,15 @@ func parsePDF(_ io.ReaderAt, size int64, data []byte) (string, Metadata, error) 
 		spans, err := page.TextSpans()
 		if err != nil {
 			return "", meta, fmt.Errorf("failed to extract page %d text: %w", i, err)
+		}
+		if fontReader != nil && i < len(fontPages) {
+			if fixes := texFontFixes(fontReader, fontPages[i]); fixes != nil {
+				for j := range spans {
+					if fix, ok := fixes[spans[j].Font]; ok {
+						spans[j].Text = fix.apply(spans[j].Text)
+					}
+				}
+			}
 		}
 		if i > 0 {
 			sb.WriteString("\n")
@@ -166,7 +185,23 @@ func parsePDF(_ io.ReaderAt, size int64, data []byte) (string, Metadata, error) 
 // supported column gutter (the common single-column case), this produces
 // byte-identical output to the library's own Page.Text() — spans are
 // passed through to pdf.BuildLines unmodified, in their original order.
+//
+// Side-margin text (see splitMarginSpans) is read after the body, so a stamp
+// running along the page edge never lands inside a sentence.
 func pageTextInReadingOrder(spans []pdf.TextSpan) string {
+	spans, margin := splitMarginSpans(spans)
+	body := bodyTextInReadingOrder(spans)
+	if len(margin) == 0 {
+		return body
+	}
+	marginText := joinLines(pdf.BuildLines(margin))
+	if body == "" {
+		return marginText
+	}
+	return body + "\n" + marginText
+}
+
+func bodyTextInReadingOrder(spans []pdf.TextSpan) string {
 	bands := detectColumnBands(spans)
 	if bands == nil {
 		return joinLines(pdf.BuildLines(spans))
@@ -180,6 +215,49 @@ func pageTextInReadingOrder(spans []pdf.TextSpan) string {
 		sb.WriteString(joinLines(pdf.BuildLines(band)))
 	}
 	return sb.String()
+}
+
+// marginMaxShare is the largest share of a page's text that may run vertically
+// and still count as margin text. A page set sideways (a landscape table, or a
+// page with /Rotate) has most of its text running vertically; that is the
+// body, not a margin.
+const marginMaxShare = 0.5
+
+// isVerticalSpan reports whether a span's baseline runs up or down the page
+// instead of across it. The library records where the pen ended (EndX) but
+// does not expose the angle, so vertical text is non-blank text whose end sits
+// at its start in X.
+func isVerticalSpan(s pdf.TextSpan) bool {
+	return s.EndX != 0 && s.FontSize > 0 &&
+		strings.TrimSpace(s.Text) != "" &&
+		math.Abs(s.EndX-s.X) < 0.1*s.FontSize
+}
+
+// splitMarginSpans separates text that runs vertically, such as the arXiv
+// stamp along the page edge, from the page body. It returns spans unchanged
+// and a nil margin when the page has no vertical text, or when vertical text
+// is most of the page (a sideways page).
+func splitMarginSpans(spans []pdf.TextSpan) (body, margin []pdf.TextSpan) {
+	var vertical, total int
+	for _, s := range spans {
+		n := utf8.RuneCountInString(strings.TrimSpace(s.Text))
+		total += n
+		if isVerticalSpan(s) {
+			vertical += n
+		}
+	}
+	if vertical == 0 || float64(vertical) >= marginMaxShare*float64(total) {
+		return spans, nil
+	}
+	body = make([]pdf.TextSpan, 0, len(spans))
+	for _, s := range spans {
+		if isVerticalSpan(s) {
+			margin = append(margin, s)
+		} else {
+			body = append(body, s)
+		}
+	}
+	return body, margin
 }
 
 // joinLines joins a page's lines with newlines, as gopdf's own pdf.Page.Text()
