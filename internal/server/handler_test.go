@@ -21,7 +21,12 @@ import (
 // adjust the config before the handler is built.
 func newRealHandler(t *testing.T, mutate func(*HTTPConfig)) *httptest.Server {
 	t.Helper()
-	srv := New(Config{Name: "web-researcher-mcp", Version: "test"})
+	return newRealHandlerFor(t, New(Config{Name: "web-researcher-mcp", Version: "test"}), mutate)
+}
+
+// newRealHandlerFor is newRealHandler for a caller-built Server.
+func newRealHandlerFor(t *testing.T, srv *Server, mutate func(*HTTPConfig)) *httptest.Server {
+	t.Helper()
 	cfg := HTTPConfig{
 		Version:        "test",
 		Auth:           auth.NewMiddleware(config.OAuthConfig{}),
