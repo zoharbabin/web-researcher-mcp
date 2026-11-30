@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"log/slog"
+	"net"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -28,7 +29,12 @@ type Config struct {
 	// MRTRStateKey signs the requestState of multi round-trip requests. Empty
 	// means a random per-process key, which only works when every retry reaches
 	// the same process (STDIO, one pod). Set it on multi-pod HTTP deployments.
-	MRTRStateKey           string
+	MRTRStateKey string
+	// BindAddr is the interface the HTTP server listens on. Empty (default)
+	// listens on all interfaces, which Docker and Kubernetes need. Set it to
+	// 127.0.0.1 for local use: the MCP spec says a local server SHOULD bind only
+	// to localhost.
+	BindAddr               string
 	HTTP                   HTTPConfig
 	CacheDir               string
 	CacheMaxMemoryMB       int
@@ -528,6 +534,9 @@ func Load() (*Config, error) {
 	if port > 0 && os.Getenv("OAUTH_ISSUER_URL") != "" && os.Getenv("OAUTH_AUDIENCE") == "" {
 		errs = append(errs, "OAUTH_AUDIENCE must be set when OAUTH_ISSUER_URL is configured — it is the audience every access token must carry (set it to the canonical URL of this MCP server)")
 	}
+	if v := strings.TrimSpace(os.Getenv("BIND_ADDR")); v != "" && v != "localhost" && net.ParseIP(v) == nil {
+		errs = append(errs, "BIND_ADDR must be an IP address or localhost, got "+strconv.Quote(v))
+	}
 	if adminKey != "" && len(adminKey) < 16 {
 		errs = append(errs, adminKeyVar+" must be at least 16 characters")
 	}
@@ -666,6 +675,7 @@ func Load() (*Config, error) {
 		CORSStrict:   envBool("CORS_STRICT", true),
 		PublicURL:    os.Getenv("PUBLIC_URL"),
 		MRTRStateKey: os.Getenv("MRTR_STATE_KEY"),
+		BindAddr:     strings.TrimSpace(os.Getenv("BIND_ADDR")),
 		HTTP: HTTPConfig{
 			ReadHeaderTimeout: envDuration("HTTP_READ_HEADER_TIMEOUT", 5*time.Second),
 			ReadTimeout:       envDuration("HTTP_READ_TIMEOUT", 30*time.Second),

@@ -520,3 +520,21 @@ func TestHTTP_MCPOriginValidation(t *testing.T) {
 		}
 	}
 }
+
+// With BIND_ADDR=127.0.0.1 the server still answers on loopback, and its SSE
+// replies carry X-Accel-Buffering: no so reverse proxies do not hold them back.
+func TestHTTP_BindAddrAndNoProxyBuffering(t *testing.T) {
+	h := newHTTPHarness(t, "BIND_ADDR=127.0.0.1")
+	resp := h.post(jsonRPCRequest{JSONRPC: "2.0", ID: 1, Method: "initialize", Params: map[string]any{
+		"protocolVersion": "2025-03-26",
+		"capabilities":    map[string]any{},
+		"clientInfo":      map[string]any{"name": "bind-e2e", "version": "1"},
+	}}, nil)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	if got := resp.Header.Get("X-Accel-Buffering"); got != "no" {
+		t.Errorf("X-Accel-Buffering = %q, want no", got)
+	}
+}

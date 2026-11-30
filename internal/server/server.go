@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,7 +94,10 @@ type HTTPConfig struct {
 	// PublicURL is the canonical public URL of the MCP endpoint (for example
 	// https://mcp.example.com/mcp). It becomes the remote in the Server Card.
 	// Empty publishes a card without remotes.
-	PublicURL         string
+	PublicURL string
+	// BindAddr is the interface to listen on (for example 127.0.0.1). Empty
+	// listens on all interfaces, which containers need.
+	BindAddr          string
 	CSP               string
 	ReferrerPolicy    string
 	PermissionsPolicy string
@@ -162,7 +167,7 @@ func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	// POST /mcp with a redirect, which some clients do not follow. The spec wants
 	// a single endpoint that accepts POST, so /mcp is canonical and /mcp/ stays
 	// for existing client configs.
-	mcpHandler := originGuard(cfg.AllowedOrigins, cfg.CORSStrict, maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler))))
+	mcpHandler := noProxyBuffering(originGuard(cfg.AllowedOrigins, cfg.CORSStrict, maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler)))))
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
 
@@ -232,7 +237,7 @@ func (s *Server) ServeHTTP(ctx context.Context, cfg HTTPConfig) error {
 	root := s.Handler(cfg)
 
 	httpServer := &http.Server{
-		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Addr:              listenAddr(cfg),
 		Handler:           root,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout,
 		ReadTimeout:       cfg.ReadTimeout,
@@ -448,6 +453,22 @@ func securityHeaders(cfg securityHeadersConfig, next http.Handler) http.Handler 
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// noProxyBuffering tells reverse proxies (nginx and similar) not to buffer
+// responses from the MCP endpoint. The spec says servers SHOULD send
+// "X-Accel-Buffering: no" when they start an SSE stream, so progress
+// notifications reach the client as they happen. It is harmless on JSON replies.
+func noProxyBuffering(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Accel-Buffering", "no")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// listenAddr is host:port, or :port when no bind address is set.
+func listenAddr(cfg HTTPConfig) string {
+	return net.JoinHostPort(cfg.BindAddr, strconv.Itoa(cfg.Port))
 }
 
 // originGuard rejects a request whose Origin header is present and not allowed

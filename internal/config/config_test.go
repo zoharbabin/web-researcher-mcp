@@ -1884,3 +1884,34 @@ func TestLoadMRTRDefaultsOff(t *testing.T) {
 		t.Errorf("defaults must be off: %v %q", cfg.ResearchPanel.ConfirmAboveCostUSD, cfg.MRTRStateKey)
 	}
 }
+
+func TestLoadBindAddr(t *testing.T) {
+	for _, tc := range []struct {
+		env     string
+		want    string
+		wantErr bool
+	}{
+		{"", "", false},
+		{"127.0.0.1", "127.0.0.1", false},
+		{" ::1 ", "::1", false},
+		{"localhost", "localhost", false},
+		{"0.0.0.0", "0.0.0.0", false},
+		{"not an address", "", true},
+		{"example.com", "", true}, // a name could resolve to a public interface; require an IP literal
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			setRequiredEnv(t)
+			t.Setenv("BIND_ADDR", tc.env)
+			cfg, err := Load()
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("Load error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if err == nil && cfg.BindAddr != tc.want {
+				t.Errorf("BindAddr = %q, want %q", cfg.BindAddr, tc.want)
+			}
+			if err != nil && !strings.Contains(err.Error(), "BIND_ADDR") {
+				t.Errorf("error should name BIND_ADDR: %v", err)
+			}
+		})
+	}
+}

@@ -293,3 +293,46 @@ func TestNoFakeAuthorizationServerMetadata(t *testing.T) {
 		t.Errorf("oauth off: protected resource metadata status %d, want 404", got.Status)
 	}
 }
+
+// The spec says servers SHOULD send X-Accel-Buffering: no when they start an SSE
+// stream, so nginx-style proxies do not hold progress notifications back.
+func TestMCPEndpointDisablesProxyBuffering(t *testing.T) {
+	t.Parallel()
+	ts := newRealHandler(t, nil)
+	for _, path := range []string{"/mcp", "/mcp/"} {
+		got := postMCP(t, ts, path, nil)
+		if ct := got.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+			t.Fatalf("POST %s: Content-Type %q, this test needs an SSE response", path, ct)
+		}
+		if v := got.Header.Get("X-Accel-Buffering"); v != "no" {
+			t.Errorf("POST %s: X-Accel-Buffering = %q, want no", path, v)
+		}
+	}
+}
+
+// Error replies from the endpoint carry it too (the header is set before auth).
+func TestMCPEndpointDisablesProxyBufferingOnErrors(t *testing.T) {
+	t.Parallel()
+	ts := oauthHandler(t)
+	if got := postMCP(t, ts, "/mcp", nil); got.Status != http.StatusUnauthorized || got.Header.Get("X-Accel-Buffering") != "no" {
+		t.Errorf("401 reply: status %d, X-Accel-Buffering %q", got.Status, got.Header.Get("X-Accel-Buffering"))
+	}
+}
+
+func TestListenAddr(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cfg  HTTPConfig
+		want string
+	}{
+		{HTTPConfig{Port: 3000}, ":3000"},
+		{HTTPConfig{Port: 3000, BindAddr: "127.0.0.1"}, "127.0.0.1:3000"},
+		{HTTPConfig{Port: 8080, BindAddr: "::1"}, "[::1]:8080"},
+		{HTTPConfig{Port: 8080, BindAddr: "localhost"}, "localhost:8080"},
+	}
+	for _, tc := range cases {
+		if got := listenAddr(tc.cfg); got != tc.want {
+			t.Errorf("listenAddr(%+v) = %q, want %q", tc.cfg, got, tc.want)
+		}
+	}
+}
