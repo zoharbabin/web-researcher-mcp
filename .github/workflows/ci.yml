@@ -438,13 +438,38 @@ jobs:
           cache: true
 
       # The -run alternation MUST match the test name prefixes (TestHTTP_/TestOAuth_)
-      # or they pass locally but never run here — a silent coverage gap.
+      # or they pass locally but never run here — a silent coverage gap. (TestProtocol2026_
+      # is the 2026-07-28 wire-protocol suite.)
       # TestScrapeErrors_E2E is intentionally excluded: the 403 subtest drives
       # go-rod which downloads Chromium on first run and writes "[launcher.Browser]
       # Download: ..." to stdout, corrupting the JSON-RPC harness parse.
       # TestProviders_* are excluded: all skip when provider API keys are absent.
       - name: Run E2E security + lifecycle suite (STDIO + HTTP + OAuth)
-        run: go test -race -tags=e2e -count=1 -run 'TestSecurity_STDIO|TestMCPLifecycle|TestHTTP_|TestOAuth_' ./tests/e2e/...
+        run: go test -race -tags=e2e -count=1 -run 'TestSecurity_STDIO|TestMCPLifecycle|TestHTTP_|TestOAuth_|TestProtocol2026_' ./tests/e2e/...
+
+  # 📜 MCP conformance — the official suite (modelcontextprotocol/conformance,
+  # pinned in scripts/conformance.sh) against the real binary over HTTP, with
+  # conformance-baseline.yml for scenarios that need fixtures this server
+  # does not have. A stale baseline entry or an unlisted failure fails the job.
+  conformance:
+    name: 📜 MCP Conformance
+    needs: [changes, test]
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: "1.27.4"
+          cache: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: "22"
+
+      - name: Run conformance suite
+        run: make test-conformance
 
   # 🐳 Docker smoke — builds the shipped image and drives MCP over HTTP
   # end-to-end (initialize + web_search). The regression guard for the

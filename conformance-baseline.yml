@@ -1,0 +1,50 @@
+# Known conformance failures for the MCP conformance suite (see scripts/conformance.sh).
+#
+# Every scenario below fails because it needs a fixture the suite expects a
+# test server to provide (tools such as test_simple_text, prompts such as
+# test_simple_prompt, resources such as test://static-text, and the whole
+# tasks, MRTR and custom-header families). This server exposes real tools, not
+# those fixtures. scripts/conformance_check.py enforces that: after the run it
+# fails if any failing check in these scenarios is NOT a missing-fixture message,
+# so a baselined scenario cannot hide a real regression.
+#
+# A stale entry (a scenario that now passes) fails the run. Remove it.
+server:
+  - http-custom-header-server-validation
+  - input-required-result-basic-elicitation
+  - input-required-result-basic-list-roots
+  - input-required-result-basic-sampling
+  - input-required-result-capability-check
+  - input-required-result-ignore-extra-params
+  - input-required-result-missing-input-response
+  - input-required-result-multi-round
+  - input-required-result-multiple-input-requests
+  - input-required-result-non-tool-request
+  - input-required-result-request-state
+  - input-required-result-result-type
+  - input-required-result-tampered-state
+  - json-schema-2020-12
+  - prompts-get-embedded-resource
+  - prompts-get-simple
+  - prompts-get-with-args
+  - prompts-get-with-image
+  - resources-read-binary
+  - resources-read-text
+  - resources-templates-read
+  - server-stateless
+  - tasks-capability-negotiation
+  - tasks-dispatch-and-envelope
+  - tasks-lifecycle
+  - tasks-mrtr-composition
+  - tasks-mrtr-input
+  - tasks-request-headers
+  - tasks-request-state-removal
+  - tasks-required-task-error
+  - tasks-wire-fields
+  - tools-call-audio
+  - tools-call-embedded-resource
+  - tools-call-error
+  - tools-call-image
+  - tools-call-mixed-content
+  - tools-call-simple-text
+  - tools-call-with-progress
