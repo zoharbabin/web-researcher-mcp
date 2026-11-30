@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/PuerkitoBio/goquery v1.14.0
-	github.com/alicebob/miniredis/v2 v2.40.0
+	github.com/alicebob/miniredis/v2 v2.41.0
 	github.com/go-rod/rod v0.116.2
 	github.com/go-rod/stealth v0.4.9
 	github.com/google/jsonschema-go v0.4.3
