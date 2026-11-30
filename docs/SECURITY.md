@@ -104,10 +104,12 @@ Client → [Authorization: Bearer <token>] → MCP Server
 - Fetch from `{issuerURL}/.well-known/jwks.json`
 - Cache with auto-refresh (configurable interval, default 1 hour)
 - Graceful degradation: serve from cache if JWKS endpoint is down
-- Implementation: custom RS256 validation (no external JWT library dependency)
+- Implementation: custom JWT validation (no external JWT library dependency)
 
 **Token Requirements:**
-- Algorithm: **RS256 only** — any other `alg` (including `none`, `HS256`, `ES256`) is rejected, defeating algorithm-confusion attacks. JWKS keys advertising a non-RS256 `alg` are skipped.
+- Algorithms: an allow-list of **RS256, PS256 and ES256** (asymmetric only). Any other `alg`, including `none` and every `HS*`, is rejected, defeating algorithm-confusion attacks. A key must fit the token's `alg` (RSA for RS256/PS256, P-256 for ES256) and any `alg` the JWKS pins for it. ES256 signatures must be the 64-byte `R||S` form. Keys that are encryption-only, on another curve, or not valid points are skipped.
+- Signing keys: `OAUTH_JWKS_URL` if set, else the `jwks_uri` from the issuer's metadata (`/.well-known/oauth-authorization-server`, then `/.well-known/openid-configuration`; the document's `issuer` must equal `OAUTH_ISSUER_URL`), else `<issuer>/.well-known/jwks.json`. Every fetched document is capped at 1 MiB.
+- Machine-to-machine tokens (OAuth Client Credentials extension) and Enterprise-Managed Authorization tokens are ordinary audience-restricted JWTs, so this validator accepts them with no extra setup.
 - Required claim: `exp` (missing `exp` is rejected; expired tokens rejected)
 - `iss` must match `OAUTH_ISSUER_URL`; `aud` must contain `OAUTH_AUDIENCE` (the server refuses to start with an issuer and no audience)
 - `nbf` and `iat` are honored when present (±60s clock-skew tolerance)
