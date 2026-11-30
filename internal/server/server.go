@@ -86,9 +86,13 @@ type HTTPConfig struct {
 	// ShutdownTimeout bounds the graceful drain of in-flight requests on
 	// SIGINT/SIGTERM. Zero falls back to defaultShutdownTimeout (30s). After the
 	// budget, any still-running connections are force-closed.
-	ShutdownTimeout   time.Duration
-	MaxHeaderBytes    int
-	MaxRequestBody    int
+	ShutdownTimeout time.Duration
+	MaxHeaderBytes  int
+	MaxRequestBody  int
+	// PublicURL is the canonical public URL of the MCP endpoint (for example
+	// https://mcp.example.com/mcp). It becomes the remote in the Server Card.
+	// Empty publishes a card without remotes.
+	PublicURL         string
 	CSP               string
 	ReferrerPolicy    string
 	PermissionsPolicy string
@@ -161,6 +165,12 @@ func (s *Server) Handler(cfg HTTPConfig) http.Handler {
 	mcpHandler := originGuard(cfg.AllowedOrigins, cfg.CORSStrict, maxBytes(cfg.MaxRequestBody, cfg.Auth.Wrap(cfg.RateLimiter.Wrap(handler))))
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("/mcp/", mcpHandler)
+
+	// Server Card (extension io.modelcontextprotocol/server-card): public and
+	// static, so it is registered ahead of auth and the Origin check. The more
+	// specific pattern wins over the "/mcp/" subtree above.
+	mux.Handle("GET "+serverCardPath, serverCardHandler(cfg.Version, cfg.PublicURL))
+	mux.Handle("OPTIONS "+serverCardPath, serverCardPreflight())
 
 	mux.HandleFunc("GET /health/live", func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -503,7 +513,7 @@ func corsMiddleware(allowedOrigins []string, strict bool, next http.Handler) htt
 			}
 		}
 
-		if r.Method == http.MethodOptions {
+		if r.Method == http.MethodOptions && r.URL.Path != serverCardPath {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}

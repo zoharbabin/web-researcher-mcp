@@ -129,6 +129,7 @@ When `PORT` is set, the server runs the HTTP (Streamable) transport exclusively 
 - `GET /health/ready` — Readiness probe. When multi-provider routing is configured, returns `503` (with the health snapshot JSON) **only when every provider's circuit breaker is open** — the pod cannot serve any query and should be pulled from the load balancer; `200` otherwise (`healthy` or `degraded`, since fallback providers still serve). With no routing (single-provider / zero-config), it is a static `200 ready` — there is no breaker ladder to gate on and the process is ready by construction.
 - `GET /metrics` — Prometheus metrics
 - `GET /dashboard` — read-only operator dashboard (HTML); its data endpoint `GET /dashboard/data` is admin-gated. Both are registered only when `ADMIN_API_KEY` is set. See [Operator Dashboard](#operator-dashboard-http-mode)
+- `GET /mcp/server-card` — MCP Server Card (extension `io.modelcontextprotocol/server-card`, Beta): public JSON with the server's name, version and, when `PUBLIC_URL` is set, its streamable-http remote. Served as `application/mcp-server-card+json` with an `ETag` and open CORS. Lists no tools. Reachable without a token
 - `GET /.well-known/oauth-protected-resource` and `/.well-known/oauth-protected-resource/mcp` — OAuth protected resource metadata (RFC 9728): the authorization server clients must use. Public, served only when `OAUTH_ISSUER_URL` is set. This server is a resource server; it does not issue tokens
 
 ### Transport Mode Differences
@@ -481,6 +482,7 @@ When no explicit routing is configured for an operation, the `default` list is u
 |----------|-------------|---------|
 | `PORT` | HTTP listen port (enables HTTP mode) | — (STDIO only) |
 | `OAUTH_ISSUER_URL` | JWT issuer URL | — |
+| `PUBLIC_URL` | Canonical public URL of the MCP endpoint (for example `https://mcp.example.com/mcp`), published as the remote in the Server Card. Empty falls back to `OAUTH_RESOURCE_URL`, then `OAUTH_AUDIENCE`, when those are `http(s)` URLs. With none, the card has no remote | — |
 | `OAUTH_AUDIENCE` | Expected JWT audience. **Required** when `OAUTH_ISSUER_URL` is set (startup fails otherwise). Use the canonical URL of this MCP server, for example `https://mcp.example.com/mcp` | — |
 | `OAUTH_RESOURCE_URL` | Canonical public URL of the MCP endpoint, published as `resource` in the protected resource metadata and used to build the `resource_metadata` URL in `WWW-Authenticate` challenges. Set it when `OAUTH_AUDIENCE` is not an `https` URL | `OAUTH_AUDIENCE` |
 | `ALLOWED_ORIGINS` | CORS origins (comma-separated). Browser-only; backend connectors and STDIO are unaffected | — (deny cross-origin by default; see `CORS_STRICT`) |

@@ -812,6 +812,7 @@ func main() {
 		httpCfg := server.HTTPConfig{
 			Port:              cfg.Port,
 			Version:           version,
+			PublicURL:         cfg.CanonicalPublicURL(),
 			Auth:              authMw,
 			RateLimiter:       rateLimiter,
 			AllowedOrigins:    cfg.AllowedOrigins,
