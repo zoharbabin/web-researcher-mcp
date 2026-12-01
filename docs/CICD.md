@@ -223,7 +223,7 @@ Steps run in cheapest-first order so an early misconfiguration surfaces before s
 |------|-------------|
 | Verify Python client drift | Fails fast if `make gen-python-client` was not run before tagging |
 | Verify macOS signing chain | Checks p12 contains leaf + intermediate + Apple Root CA (prevents AMFI SIGKILL on launch) |
-| Set up Chocolatey CLI | Installs `choco` under mono; the `push` shim never fails the release (Chocolatey moderation can 403) and writes choco's output and exit code to `/tmp/choco-push.{log,rc}` |
+| Set up Chocolatey CLI | Installs `choco` under mono and `scripts/choco-shim.sh` as `choco`. `pack` runs choco.exe; `push` uses curl (Debian's mono cannot complete the TLS handshake with push.chocolatey.org). A push never fails the release (Chocolatey moderation can 403). The shim writes the result to `/tmp/choco-push.{log,rc}` |
 | Run GoReleaser | Cross-compiles 5 platforms; signs macOS (quill+notarize); signs Windows (jsign/Azure); pushes Docker multi-arch; updates Homebrew/Scoop/WinGet; publishes GitHub Release |
 | Report Chocolatey push result | Prints choco's own push output in a log group. Exit 0 gives a `::notice::`, non-zero or a missing result gives a `::warning::`. Never fails the job |
 | Build .mcpb bundles | Assembles MCPB bundle archives |
