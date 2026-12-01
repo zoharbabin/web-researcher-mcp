@@ -156,19 +156,19 @@ jobs:
             # runs the chocolatey pipe LAST, but its non-zero exit aborts the whole
             # run (skipping the post-GoReleaser signing/cosign/mcpb/registry steps).
             # So a choco push failure must DEGRADE, not block — like the
-            # AZURE_SIGNING_ENABLED gate. `choco push` runs, its real result is
-            # surfaced as a ::warning::, but the shim exits 0. Every other subcommand
-            # (pack, --version) passes its real exit code through.
+            # AZURE_SIGNING_ENABLED gate. GoReleaser captures the shim's stdout, so
+            # annotations printed here never reach the run. The shim therefore
+            # writes choco's real output and exit code to /tmp/choco-push.{log,rc},
+            # and the "Report Chocolatey push result" step below prints them.
+            # Every other subcommand (pack, --version) passes its real exit code
+            # through.
             if [ -f "$CHOCO_DIR/choco.exe" ]; then
               printf '%s\n' \
                 '#!/usr/bin/env bash' \
                 "CHOCO_EXE=\"$CHOCO_DIR/choco.exe\"" \
                 'if [ "$1" = "push" ]; then' \
-                '  if mono "$CHOCO_EXE" "$@"; then' \
-                '    echo "::notice::chocolatey push succeeded"' \
-                '  else' \
-                '    echo "::warning::chocolatey push failed (e.g. 403 from a pending-moderation account) — skipping this channel; the rest of the release is unaffected."' \
-                '  fi' \
+                '  mono "$CHOCO_EXE" "$@" > /tmp/choco-push.log 2>&1' \
+                '  echo "$?" > /tmp/choco-push.rc' \
                 '  exit 0' \
                 'fi' \
                 'exec mono "$CHOCO_EXE" "$@"' \
@@ -294,6 +294,29 @@ jobs:
       # and the manifest hash drift it caused.
 
       # ── Post-release artifact attachment ─────────────────────────────────────
+
+      # The choco shim swallows `push` failures so the release is never blocked,
+      # and GoReleaser hides the shim's output. Surface the real result here so a
+      # rejected push shows up on the run (#954). A secret value in the log is
+      # masked by Actions.
+      - name: Report Chocolatey push result
+        if: always() && steps.choco.outputs.skip_choco == ''
+        run: |
+          if [ ! -f /tmp/choco-push.rc ]; then
+            echo "::warning::chocolatey push never ran (GoReleaser stopped before the chocolatey pipe, or the pipe was skipped)."
+            exit 0
+          fi
+          rc="$(cat /tmp/choco-push.rc)"
+          echo "::group::choco push output (exit code $rc)"
+          cat /tmp/choco-push.log || true
+          echo "::endgroup::"
+          if [ "$rc" = "0" ]; then
+            echo "::notice::chocolatey push accepted (exit 0). The package is pending moderation until it appears on community.chocolatey.org."
+            echo "Chocolatey push accepted (exit 0)." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::chocolatey push FAILED (exit $rc). See the 'choco push output' group in this step. The rest of the release is unaffected."
+            echo "Chocolatey push FAILED (exit $rc). See the 'Report Chocolatey push result' step log." >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Build .mcpb bundles
         env:
