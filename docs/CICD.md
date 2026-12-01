@@ -210,6 +210,7 @@ Steps run in cheapest-first order so an early misconfiguration surfaces before s
 7. Install cosign + Syft
 7a. Clear existing release assets (idempotent re-run) — deletes existing assets so GoReleaser can re-upload on workflow_dispatch retrigger
 8. Run GoReleaser  ← the slow step (cross-compile, sign, push)
+8a. Report Chocolatey push result (always, if choco was set up)
 9. Build + upload .mcpb bundles
 10. Generate + attach SBOM
 11. Sign checksums.txt with cosign (keyless OIDC)
@@ -222,8 +223,9 @@ Steps run in cheapest-first order so an early misconfiguration surfaces before s
 |------|-------------|
 | Verify Python client drift | Fails fast if `make gen-python-client` was not run before tagging |
 | Verify macOS signing chain | Checks p12 contains leaf + intermediate + Apple Root CA (prevents AMFI SIGKILL on launch) |
-| Set up Chocolatey CLI | Installs `choco` under mono; `push` subcommand is non-fatal (Chocolatey moderation can 403) |
+| Set up Chocolatey CLI | Installs `choco` under mono; the `push` shim never fails the release (Chocolatey moderation can 403) and writes choco's output and exit code to `/tmp/choco-push.{log,rc}` |
 | Run GoReleaser | Cross-compiles 5 platforms; signs macOS (quill+notarize); signs Windows (jsign/Azure); pushes Docker multi-arch; updates Homebrew/Scoop/WinGet; publishes GitHub Release |
+| Report Chocolatey push result | Prints choco's own push output in a log group. Exit 0 gives a `::notice::`, non-zero or a missing result gives a `::warning::`. Never fails the job |
 | Build .mcpb bundles | Assembles MCPB bundle archives |
 | Generate SBOM | Syft produces a full SPDX JSON; attached to the release |
 | Sign checksums.txt | Cosign keyless OIDC signature; `.sig` + `.pem` attached to the release |
