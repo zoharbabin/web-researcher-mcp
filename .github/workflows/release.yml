@@ -143,37 +143,17 @@ jobs:
             fi
 
             # Provide a bare `choco` shim on PATH (GoReleaser shells out to `choco`,
-            # not `mono choco.exe`), pointing at the extracted assembly under mono.
-            # Build the wrapper with printf '%s\n' (NOT printf %q — dash/sh rejects
-            # %q as an invalid directive and silently drops the path, which left the
-            # shim running bare `mono`). The path has no spaces, so plain
-            # interpolation into the wrapper body is safe; $@ is escaped so it
-            # expands at shim-run time, not now.
-            # CRITICAL: the `push` subcommand is made NON-FATAL. The Chocolatey
-            # community feed can reject a push for reasons outside this release's
-            # control (e.g. a moderated/new-maintainer account cannot push a new
-            # version while a prior submission is still pending — a 403). GoReleaser
-            # runs the chocolatey pipe LAST, but its non-zero exit aborts the whole
-            # run (skipping the post-GoReleaser signing/cosign/mcpb/registry steps).
-            # So a choco push failure must DEGRADE, not block — like the
-            # AZURE_SIGNING_ENABLED gate. GoReleaser captures the shim's stdout, so
-            # annotations printed here never reach the run. The shim therefore
-            # writes choco's real output and exit code to /tmp/choco-push.{log,rc},
-            # and the "Report Chocolatey push result" step below prints them.
-            # Every other subcommand (pack, --version) passes its real exit code
-            # through.
+            # not `mono choco.exe`). scripts/choco-shim.sh runs choco.exe under mono
+            # for pack and pushes with curl: Debian's mono has no BTLS, so choco.exe
+            # cannot complete the TLS handshake with push.chocolatey.org (#954). The
+            # push is NON-FATAL by design: the Chocolatey feed can reject a push for
+            # reasons outside this release's control (a pending prior submission,
+            # moderation), and GoReleaser runs the pipe LAST, so a non-zero exit would
+            # skip the signing/cosign/mcpb/registry steps. The shim writes the real
+            # result to /tmp/choco-push.{log,rc}; the "Report Chocolatey push result"
+            # step below prints it (GoReleaser hides the shim's own output).
             if [ -f "$CHOCO_DIR/choco.exe" ]; then
-              printf '%s\n' \
-                '#!/usr/bin/env bash' \
-                "CHOCO_EXE=\"$CHOCO_DIR/choco.exe\"" \
-                'if [ "$1" = "push" ]; then' \
-                '  mono "$CHOCO_EXE" "$@" > /tmp/choco-push.log 2>&1' \
-                '  echo "$?" > /tmp/choco-push.rc' \
-                '  exit 0' \
-                'fi' \
-                'exec mono "$CHOCO_EXE" "$@"' \
-                | sudo tee /usr/local/bin/choco >/dev/null
-              sudo chmod +x /usr/local/bin/choco
+              sudo install -m 0755 scripts/choco-shim.sh /usr/local/bin/choco
             fi
 
             # Verify choco actually runs — and SURFACE its output (don't swallow
