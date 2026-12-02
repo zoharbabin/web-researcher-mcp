@@ -18,8 +18,7 @@ if [ "${1:-}" != "push" ]; then
 fi
 shift
 
-file="${1:-}"
-[ $# -gt 0 ] && shift
+file=""
 source_url="https://push.chocolatey.org/"
 key=""
 while [ $# -gt 0 ]; do
@@ -28,7 +27,8 @@ while [ $# -gt 0 ]; do
     --source=*) source_url="${1#*=}"; shift ;;
     --api-key|--apikey|-k) key="${2:-}"; shift 2 || shift ;;
     --api-key=*|--apikey=*) key="${1#*=}"; shift ;;
-    *) shift ;;
+    -*) shift ;;
+    *) file="$1"; shift ;;
   esac
 done
 
@@ -36,6 +36,12 @@ log=/tmp/choco-push.log
 rcfile=/tmp/choco-push.rc
 body=/tmp/choco-push.body
 rm -f "$log" "$rcfile" "$body"
+
+if [ ! -f "$file" ]; then
+  echo "choco-shim: no .nupkg file in the push arguments (file='$file')" > "$log"
+  echo 1 > "$rcfile"
+  exit 0
+fi
 
 {
   echo "Pushing $(basename "$file") to $source_url"
