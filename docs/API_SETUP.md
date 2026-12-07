@@ -226,6 +226,46 @@ The key is sent as an `Authorization: Bearer` header (never in the request body)
 
 ---
 
+## Context.dev
+
+**Free tier**: 1,000 credits/month; paid plans for higher volume
+
+[Context.dev](https://www.context.dev/) web search returns ranked results with query-relevant Highlights (passages from each result page), which this server uses as snippets. Web search only: `image_search` and `news_search` return the existing unsupported-provider configuration error, and other configured providers can serve them through the Router.
+
+### Step 1: Get an API Key
+
+1. Go to [context.dev/signup](https://www.context.dev/signup)
+2. Create an account
+3. Copy an API key from the dashboard
+
+### Step 2: Configure
+
+```bash
+export SEARCH_PROVIDER=context
+export CONTEXT_DEV_API_KEY=your-context-key
+```
+
+The key is sent as an `Authorization: Bearer` header to `https://api.context.dev/v1/web/search`, and never appears in error messages.
+
+### Credits and limits
+
+- A search costs 1 credit per 10 returned results, plus 1 per 10 results for Highlights, so a 10-result search costs 2 credits. Highlights are charged only when at least one result returns them. Current rates: [docs.context.dev/account/credits](https://docs.context.dev/account/credits).
+- Plans cap concurrent requests (2 on Free, 10 on Developer, more on higher plans); some older accounts have a per-minute limit per key instead. A `429` always carries `Retry-After`, and the circuit breaker stays open for that long.
+- A `402` (credits exhausted) is reported as a billing error and does not trip the circuit breaker.
+- `num_results` is capped at 100 by the API.
+
+### Behavior
+
+- Supports `site`, `sites`, `lens`, `num_results`, `country`, `language`, and `time_range` values `day`, `week`, `month`, `year`. Hourly filtering is rejected. The API accepts `site:`, `-site:`, quoted phrases and `OR`; combined queries including site/lens operators must fit 500 characters and are not silently truncated.
+- When Highlights are missing or failed for a result, its snippet is the search description, labeled as such. A result with an unusable URL or title is skipped; the search fails only when no result is usable.
+- `safe`, exact/exclude-term filters, and pagination offsets are not forwarded.
+
+### Privacy
+
+Context.dev keeps request logs, including queries and results, and may use them to improve its service, including model training, unless a request uses zero data retention (ZDR). ZDR is an organization entitlement that this integration does not request. See the [Context.dev privacy policy](https://www.context.dev/privacy) and [terms](https://www.context.dev/term) (sections 7.3–7.5).
+
+---
+
 ## Exa
 
 **Free tier**: 1,000 requests/month; paid per call beyond that

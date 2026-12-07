@@ -395,6 +395,7 @@ Set `SEARCH_PROVIDER=<name>` and supply that provider's key. Every provider work
 | SearXNG | `searxng` | `SEARXNG_URL` | [self-hosted](https://docs.searxng.org/) |
 | degoog | `degoog` | `DEGOOG_URL` (`DEGOOG_API_KEY` optional) | [self-hosted](https://github.com/degoog-org/degoog) |
 | Tavily | `tavily` | `TAVILY_API_KEY` | [app.tavily.com](https://app.tavily.com/) |
+| Context.dev | `context` | `CONTEXT_DEV_API_KEY` | [context.dev](https://www.context.dev/) |
 | Exa | `exa` | `EXA_API_KEY` | [dashboard.exa.ai](https://dashboard.exa.ai/) |
 | Hacker News | `hackernews` | none | Built in — zero config (HN Algolia index) |
 | Reddit | `reddit` | none | Built in — zero config (public RSS) |
