@@ -229,7 +229,7 @@ type Deps struct {
 }
 
 // SupportedProviders lists all provider names that can be configured.
-var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "exa", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog"}
+var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "exa", "tinyfish", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog"}
 
 func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 	switch cfg.Provider {
@@ -247,6 +247,8 @@ func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 		return NewTavilyProvider(cfg.TavilyAPIKey, deps)
 	case "exa":
 		return NewExaProvider(cfg.ExaAPIKey, deps)
+	case "tinyfish":
+		return NewTinyFishProvider(cfg.TinyFishAPIKey, deps)
 	case "duckduckgo":
 		return NewDuckDuckGoProvider(deps)
 	case "hackernews":
@@ -304,6 +306,10 @@ func NewProviderByName(name string, cfg config.SearchConfig, deps Deps) Provider
 	case "exa":
 		if cfg.ExaAPIKey != "" {
 			return NewExaProvider(cfg.ExaAPIKey, deps)
+		}
+	case "tinyfish":
+		if cfg.TinyFishAPIKey != "" {
+			return NewTinyFishProvider(cfg.TinyFishAPIKey, deps)
 		}
 	case "duckduckgo":
 		return NewDuckDuckGoProvider(deps)

@@ -396,6 +396,7 @@ Set `SEARCH_PROVIDER=<name>` and supply that provider's key. Every provider work
 | degoog | `degoog` | `DEGOOG_URL` (`DEGOOG_API_KEY` optional) | [self-hosted](https://github.com/degoog-org/degoog) |
 | Tavily | `tavily` | `TAVILY_API_KEY` | [app.tavily.com](https://app.tavily.com/) |
 | Exa | `exa` | `EXA_API_KEY` | [dashboard.exa.ai](https://dashboard.exa.ai/) |
+| TinyFish | `tinyfish` | `TINYFISH_API_KEY` | [agent.tinyfish.ai/api-keys](https://agent.tinyfish.ai/api-keys) |
 | Hacker News | `hackernews` | none | Built in — zero config (HN Algolia index) |
 | Reddit | `reddit` | none | Built in — zero config (public RSS) |
 | Bluesky | `bluesky` | none | Built in — zero config (public AT Protocol API) |
@@ -467,6 +468,7 @@ You choose which search engine powers your research. All of them work with lense
 | **You.com** | Yes | — | — | Web search via the You.com API |
 | **Tavily** | Yes | — | Yes | AI-agent search; clean, LLM-ready content |
 | **Exa** | Yes | — | Yes | Neural/semantic search; also backs `academic_search` and the optional paid scrape tier |
+| **TinyFish** | Yes | — | Yes | Web and news search with a free tier |
 | **Hacker News** | HN only | — | Yes | Zero-config (HN Algolia index); searches HN threads, not the full web |
 | **Reddit** | Reddit only | — | Yes | Zero-config (public RSS); searches Reddit posts, not the full web |
 | **Bluesky** | Bluesky only | — | — | Zero-config (public AT Protocol API); searches Bluesky posts, not the full web |

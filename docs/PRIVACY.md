@@ -46,6 +46,7 @@ When you search, your query goes directly to whichever provider you configured. 
 | Serper.dev | Your query, your API key | [serper.dev/privacy](https://serper.dev/privacy) |
 | SearchAPI.io | Your query, your API key | [searchapi.io/privacy](https://www.searchapi.io/privacy-policy) |
 | Tavily | Your query, your API key | [tavily.com/privacy](https://www.tavily.com/privacy) |
+| TinyFish | Your query, your API key | [tinyfish.ai/privacy-policy](https://www.tinyfish.ai/privacy-policy) |
 | Exa | Your query, your API key — and, only if you enable the optional paid scrape fallback, the page URL being read | [exa.ai/privacy-policy](https://exa.ai/privacy-policy) |
 | SearXNG | Your query (self-hosted — no third party) | N/A (you control the server) |
 | degoog | Your query, sent to your own instance, which forwards it to the engines you installed. degoog caches each engine's answer by query (12 hours, failed runs 2 minutes), shared by every caller, and its optional indexer stores results. Your API key if `DEGOOG_API_KEY` is set | N/A (you control the server; each engine's own policy applies) |

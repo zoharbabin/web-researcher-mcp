@@ -39,6 +39,7 @@ Understanding what backs each provider helps you reason about result overlap and
 | **[You.com](https://you.com/docs/api-reference/search/v1-search)** | API-backed | You.com search backend for web results |
 | **[Brave](https://brave.com/search/api/)** | Own independent | Brave's own web crawler and index |
 | **[Exa](https://exa.ai/)** | Own independent | Neural/embedding-based web index |
+| **[TinyFish](https://www.tinyfish.ai/)** | API-backed | TinyFish Search API: ranked web, news and research-paper results |
 | **[Tavily](https://app.tavily.com/)** | Aggregator | Queries multiple existing engines at runtime; scrapes top results; applies AI re-ranking — no proprietary crawled index |
 | **[SearXNG](https://docs.searxng.org/)** | Meta-search | Configurable — routes to whatever backends you point it at (Bing, Google, DuckDuckGo, and others) |
 | **[HackerNews](https://hn.algolia.com/)** | Niche | HN Algolia index — Hacker News stories and submissions only |
@@ -67,6 +68,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[You.com](https://you.com/docs/api-reference/search/v1-search)** | ✓ | — | — | — | — |
 | **[Brave](https://brave.com/search/api/)** | ✓ | ✓ | ✓ | ✓ | — |
 | **[Exa](https://exa.ai/)** | ✓ | — | ✓ | — | ✓ (paid, last-resort) |
+| **[TinyFish](https://www.tinyfish.ai/)** | ✓ | — | ✓ | — | — |
 | **[Tavily](https://app.tavily.com/)** | ✓ | — | ✓ | — | — |
 | **[SearXNG](https://docs.searxng.org/)** | ✓ | ✓ | ✓ | — | — |
 | **[HackerNews](https://hn.algolia.com/)** | ✓ | — | ✓ | — | — |
@@ -100,6 +102,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[SearchAPI.io](https://www.searchapi.io/)** | 100 searches/month | Paid plans |
 | **[You.com](https://you.com/docs/api-reference/search/v1-search)** | API key with free credits | $5 / 1,000 calls |
 | **[Exa](https://exa.ai/)** | 1,000 requests/month | Per call beyond free tier |
+| **[TinyFish](https://www.tinyfish.ai/pricing)** | Free: 30 requests/min, 500 requests/hour | Higher rate limits as a paid add-on |
 | **[Tavily](https://app.tavily.com/)** | Monthly dev credits | Paid plans |
 | **[Xquik](https://xquik.com/#pricing)** | No free tier documented | Metered credits; current rates appear on the pricing and checkout pages |
 | **[degoog](https://github.com/degoog-org/degoog)** | No API quota; the upstream engines throttle or block heavy use | Free (self-hosted) |
@@ -141,6 +144,8 @@ Which tools each web search provider enables. `—` means the provider does not 
 **[Brave](https://brave.com/search/api/)** — Own crawler, own index, privacy-first. Best all-purpose choice when you want index independence from Google/Bing and a generous free tier. Supports web, image, news, and Goggles-based custom result weighting. Also exposes local/map results via `local_search` (the only provider that does) and a LLM context endpoint used by `search_and_scrape` for faster grounding when you're on Brave's Data for AI plan.
 
 **[Exa](https://exa.ai/)** — Neural/semantic index. Results are ranked by embedding similarity, not just keyword match — better for conceptual or research queries. Also backs `academic_search` scholarly lookups and provides a paid `/contents` scrape tier as a last-resort fallback for `scrape_page`. Most expensive per-call but uniquely capable.
+
+**[TinyFish](https://www.tinyfish.ai/)** — Search API that returns ranked results with title, snippet and URL, and publisher and date on news results. Supports `web_search` and `news_search` (no images). `time_range` maps to a relative window in minutes, so `news_search` with `time_range=hour` is a true one-hour window; `country` and `language` map to the API's location and language; `news_source` becomes a domain filter. Each call returns one page of up to 10 results. Free tier with per-minute and per-hour limits.
 
 **[Tavily](https://app.tavily.com/)** — Aggregates from multiple existing search engines at query time, then scrapes the top results and applies AI re-ranking. No proprietary index — similar in architecture to SearXNG, but hosted/commercial with an AI synthesis layer. Returns pre-extracted LLM-ready content. Closest comparison: SearXNG (open-source, self-hosted, no synthesis layer) or Exa (own index, deeper semantic capabilities). Best used as a routing member rather than the sole provider since it lacks image search.
 
