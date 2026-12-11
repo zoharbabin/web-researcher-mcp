@@ -200,7 +200,7 @@ func scrapeErrorToToolError(se *scraper.ScrapeError) ToolError {
 // (which can be named "reddit" or "core"), and the first matching entry wins.
 var providerErrorPrefixes = []string{
 	"degoog:", "google:", "brave:", "serper:", "searxng:", "searchapi:", "lens:", "uspto:", "epo:", "openalex:", "crossref:", "ecosystems:",
-	"semanticscholar:", "scholarapi:", "pubmed:", "core:", "exa:", "duckduckgo:", "tavily:", "hackernews:", "reddit:", "bluesky:", "github:", "xquik:",
+	"semanticscholar:", "scholarapi:", "pubmed:", "core:", "exa:", "tinyfish:", "duckduckgo:", "tavily:", "hackernews:", "reddit:", "bluesky:", "github:", "xquik:",
 	"courtlistener:", "edgar:", "fred:", "eurostat:", "oecd:", "worldbank:", "monarch:",
 	"clinicaltrials:", "unpaywall:", "wikidata:", "wayback:", "crt.sh:", "doi-handle:", "doi.org:",
 }

@@ -103,9 +103,9 @@ type newsSearchInput struct {
 	NumResults int    `json:"num_results,omitempty" jsonschema:"Number of articles (1-50, default 5). Brave up to 50, Google 10."`
 	TimeRange  string `json:"time_range,omitempty" jsonschema:"Restrict to a time period. Default: week."`
 	SortBy     string `json:"sort_by,omitempty" jsonschema:"date = newest first; default relevance. Google only; Brave ignores it. Date sort drops relevance and can surface non-news pages."`
-	NewsSource string `json:"news_source,omitempty" jsonschema:"Outlet domain (e.g. reuters.com). Google only; Brave ignores it."`
-	Country    string `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. 'us'). Brave news, degoog."`
-	Language   string `json:"language,omitempty" jsonschema:"Language code (e.g. 'en', 'de'). Brave news, degoog."`
+	NewsSource string `json:"news_source,omitempty" jsonschema:"Outlet domain (e.g. reuters.com). Google, TinyFish; Brave ignores it."`
+	Country    string `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. 'us'). Brave news, degoog, TinyFish."`
+	Language   string `json:"language,omitempty" jsonschema:"Language code (e.g. 'en', 'de'). Brave news, degoog, TinyFish."`
 	Safe       string `json:"safe,omitempty" jsonschema:"SafeSearch level. Honored by Brave news."`
 	Provider   string `json:"provider,omitempty" jsonschema:"Force a specific search provider. Omit to use configured default."`
 	SessionID  string `json:"sessionId,omitempty" jsonschema:"Link to a sequential_search session; sources are recorded there."`

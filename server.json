@@ -30,7 +30,7 @@
         },
         {
           "name": "SEARCH_PROVIDER",
-          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, or degoog",
+          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, tinyfish, hackernews, reddit, bluesky, github, xquik, or degoog",
           "isRequired": false
         },
         {
@@ -81,6 +81,12 @@
         {
           "name": "EXA_API_KEY",
           "description": "Exa API key (neural/semantic web search provider)",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "TINYFISH_API_KEY",
+          "description": "TinyFish API key (web and news search provider)",
           "isRequired": false,
           "isSecret": true
         },
