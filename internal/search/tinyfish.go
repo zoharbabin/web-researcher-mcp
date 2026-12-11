@@ -32,6 +32,9 @@ import (
 const (
 	tinyfishBaseURL = "https://api.search.tinyfish.ai"
 
+	// tinyfishClientName lets TinyFish attribute requests to this server; it carries no user data.
+	tinyfishClientName = "web-researcher-mcp"
+
 	// tinyfishMaxResults is one page of results, the API's per-call maximum.
 	tinyfishMaxResults = 10
 
@@ -190,6 +193,7 @@ func (t *TinyFishProvider) doRequest(ctx context.Context, q url.Values) (*tinyfi
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("X-API-Key", t.apiKey)
+	req.Header.Set("X-TF-Client-Name", tinyfishClientName)
 
 	client := *t.deps.HTTPClient
 	client.CheckRedirect = func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }

@@ -64,12 +64,13 @@ func TestTinyFishName(t *testing.T) {
 
 func TestTinyFishWebRequest(t *testing.T) {
 	t.Parallel()
-	var gotMethod, gotKey, gotAuth string
+	var gotMethod, gotKey, gotAuth, gotClient string
 	var got url.Values
 	p := newTinyFishTestProvider(t, func(w http.ResponseWriter, r *http.Request) {
 		gotMethod = r.Method
 		gotKey = r.Header.Get("X-API-Key")
 		gotAuth = r.Header.Get("Authorization")
+		gotClient = r.Header.Get("X-TF-Client-Name")
 		tinyfishJSON(200, tinyfishWebBody, &got)(w, r)
 	})
 
@@ -88,6 +89,9 @@ func TestTinyFishWebRequest(t *testing.T) {
 	}
 	if gotAuth != "" {
 		t.Errorf("must not send Authorization, got %q", gotAuth)
+	}
+	if gotClient != "web-researcher-mcp" {
+		t.Errorf("X-TF-Client-Name = %q, want web-researcher-mcp", gotClient)
 	}
 	want := url.Values{
 		"query":           {"golang site:go.dev"},
