@@ -262,7 +262,7 @@ The key is sent as the `x-api-key` header (never in the request body or logs).
 
 ## TinyFish
 
-**Free tier**: 30 requests/minute and 500 requests/hour; higher limits are a paid add-on ([pricing](https://www.tinyfish.ai/pricing))
+**Limits and cost**: see [pricing](https://www.tinyfish.ai/pricing)
 
 TinyFish Search returns ranked web and news results (title, snippet, URL, and publisher and date on news). It supports web and news search; there is no image search.
 
@@ -285,7 +285,7 @@ The key is sent as the `X-API-Key` header (never in the URL, error messages or l
 
 - **No image search.** `image_search` with TinyFish returns a `config` error. Keep an image-capable provider (Google, Brave, SearchAPI) in `SEARCH_ROUTING` if you need images: `SEARCH_ROUTING=tinyfish,brave`.
 - **Up to 10 results per call.** One API page holds 10 results; larger `num_results` values return at most 10.
-- **Filters.** `site`, `sites`, `lens`, `time_range`, `country` and `language` are honored on both tools, and `news_source` on `news_search`. `news_search` with `time_range=hour` is a true one-hour window. `safe`, `exact_terms`, `exclude_terms`, `sort_by` and pagination offsets have no API field and are ignored.
+- **Filters.** `time_range`, `country` and `language` are honored on both tools, `site`, `sites` and `lens` on `web_search`, and `news_source` on `news_search`. `news_search` with `time_range=hour` is a true one-hour window. `safe`, `exact_terms`, `exclude_terms`, `sort_by` and pagination offsets have no API field and are ignored.
 
 ---
 

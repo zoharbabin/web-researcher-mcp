@@ -102,7 +102,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[SearchAPI.io](https://www.searchapi.io/)** | 100 searches/month | Paid plans |
 | **[You.com](https://you.com/docs/api-reference/search/v1-search)** | API key with free credits | $5 / 1,000 calls |
 | **[Exa](https://exa.ai/)** | 1,000 requests/month | Per call beyond free tier |
-| **[TinyFish](https://www.tinyfish.ai/pricing)** | Free: 30 requests/min, 500 requests/hour | Higher rate limits as a paid add-on |
+| **[TinyFish](https://www.tinyfish.ai/pricing)** | See pricing page | See pricing page |
 | **[Tavily](https://app.tavily.com/)** | Monthly dev credits | Paid plans |
 | **[Xquik](https://xquik.com/#pricing)** | No free tier documented | Metered credits; current rates appear on the pricing and checkout pages |
 | **[degoog](https://github.com/degoog-org/degoog)** | No API quota; the upstream engines throttle or block heavy use | Free (self-hosted) |
@@ -145,7 +145,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 
 **[Exa](https://exa.ai/)** — Neural/semantic index. Results are ranked by embedding similarity, not just keyword match — better for conceptual or research queries. Also backs `academic_search` scholarly lookups and provides a paid `/contents` scrape tier as a last-resort fallback for `scrape_page`. Most expensive per-call but uniquely capable.
 
-**[TinyFish](https://www.tinyfish.ai/)** — Search API that returns ranked results with title, snippet and URL, and publisher and date on news results. Supports `web_search` and `news_search` (no images). `time_range` maps to a relative window in minutes, so `news_search` with `time_range=hour` is a true one-hour window; `country` and `language` map to the API's location and language; `news_source` becomes a domain filter. Each call returns one page of up to 10 results. Free tier with per-minute and per-hour limits.
+**[TinyFish](https://www.tinyfish.ai/)** — Search API that returns ranked results with title, snippet and URL, and publisher and date on news results. Supports `web_search` and `news_search` (no images). `time_range` maps to a relative window in minutes, so `news_search` with `time_range=hour` is a true one-hour window; `country` and `language` map to the API's location and language; `news_source` becomes a domain filter. Each call returns one page of up to 10 results.
 
 **[Tavily](https://app.tavily.com/)** — Aggregates from multiple existing search engines at query time, then scrapes the top results and applies AI re-ranking. No proprietary index — similar in architecture to SearXNG, but hosted/commercial with an AI synthesis layer. Returns pre-extracted LLM-ready content. Closest comparison: SearXNG (open-source, self-hosted, no synthesis layer) or Exa (own index, deeper semantic capabilities). Best used as a routing member rather than the sole provider since it lacks image search.
 

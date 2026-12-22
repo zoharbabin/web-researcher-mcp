@@ -243,8 +243,8 @@ func tinyfishStatusError(resp *http.Response, apiKey string) error {
 			return fmt.Errorf("tinyfish: rate limited (HTTP 429), retry after %ds: %w", int(after.Seconds()), &circuit.RateLimitError{After: after})
 		}
 		return fmt.Errorf("tinyfish: rate limited (HTTP 429): %w", circuit.ErrRateLimit)
-	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("tinyfish: HTTP %d, check TINYFISH_API_KEY", resp.StatusCode)
+	case http.StatusUnauthorized:
+		return errors.New("tinyfish: HTTP 401, check TINYFISH_API_KEY")
 	}
 
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))

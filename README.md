@@ -468,7 +468,7 @@ You choose which search engine powers your research. All of them work with lense
 | **You.com** | Yes | — | — | Web search via the You.com API |
 | **Tavily** | Yes | — | Yes | AI-agent search; clean, LLM-ready content |
 | **Exa** | Yes | — | Yes | Neural/semantic search; also backs `academic_search` and the optional paid scrape tier |
-| **TinyFish** | Yes | — | Yes | Web and news search with a free tier |
+| **TinyFish** | Yes | — | Yes | Ranked web and news results; one-hour news window |
 | **Hacker News** | HN only | — | Yes | Zero-config (HN Algolia index); searches HN threads, not the full web |
 | **Reddit** | Reddit only | — | Yes | Zero-config (public RSS); searches Reddit posts, not the full web |
 | **Bluesky** | Bluesky only | — | — | Zero-config (public AT Protocol API); searches Bluesky posts, not the full web |

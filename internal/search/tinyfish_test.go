@@ -356,6 +356,13 @@ func TestTinyFishAuthError(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "check TINYFISH_API_KEY") {
 		t.Fatalf("want an auth hint, got %v", err)
 	}
+
+	// 403 means the key was accepted but the request was refused, so no key hint.
+	p = newTinyFishTestProvider(t, tinyfishJSON(403, `{"error":{"code":"FORBIDDEN","message":"m"},"request_id":"req-1"}`, nil))
+	_, err = p.Web(context.Background(), WebSearchParams{Query: "q"})
+	if err == nil || err.Error() != "tinyfish: API returned HTTP 403 FORBIDDEN (request req-1)" {
+		t.Fatalf("want the status, code and request id, got %v", err)
+	}
 }
 
 func TestTinyFishErrorsCarryCodeNotPayload(t *testing.T) {
