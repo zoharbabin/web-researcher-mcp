@@ -361,7 +361,7 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `SEARCH_PROVIDER` | Primary provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog | `google` (variable default); at runtime, when `google` is selected but no Google key is set, the server falls back to the zero-config `duckduckgo` provider |
+| `SEARCH_PROVIDER` | Primary provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, tinyfish, hackernews, reddit, bluesky, github, xquik, degoog | `google` (variable default); at runtime, when `google` is selected but no Google key is set, the server falls back to the zero-config `duckduckgo` provider |
 | `SEARCH_ROUTING` | Multi-provider routing (see below) | — |
 | `BRAVE_API_KEY` | Brave Search API key | — |
 | `BRAVE_EXTRA_SNIPPETS` | Return up to 5 extra snippets per Brave result | `false` |
@@ -370,6 +370,7 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 | `YOUDOTCOM_API_KEY` | You.com Search API key for web search results and query-aware snippets | — |
 | `TAVILY_API_KEY` | Tavily API key (AI-agent search; sent as a Bearer token) | — |
 | `EXA_API_KEY` | Exa API key (neural/semantic search; sent as `x-api-key`). Also backs `academic_search` and a paid `/contents` scrape fallback tier | — |
+| `TINYFISH_API_KEY` | TinyFish API key (web and news search; sent as `X-API-Key`) | — |
 | `XQUIK_API_KEY` | Xquik API key for metered X/Twitter post search through `web_search` and `news_search`. Sent only as `x-api-key`; never logged | — |
 | `SEARXNG_URL` | SearXNG instance URL | — |
 | `SEARCH_THIN_THRESHOLD` | Result count at or below which a routed search is retried once with stop words stripped | `1` |

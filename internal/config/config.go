@@ -190,6 +190,7 @@ type SearchConfig struct {
 	YouDotComAPIKey    string
 	TavilyAPIKey       string
 	ExaAPIKey          string
+	TinyFishAPIKey     string
 	XQuikAPIKey        string
 	JinaAPIKey         string // optional; the Jina Reader scraper tier works keyless, a key raises its rate limit
 	SearXNGURL         string
@@ -427,6 +428,11 @@ func Load() (*Config, error) {
 		errs = append(errs, "EXA_API_KEY is required when SEARCH_PROVIDER=exa")
 	}
 
+	tinyfishKey := os.Getenv("TINYFISH_API_KEY")
+	if provider == "tinyfish" && tinyfishKey == "" {
+		errs = append(errs, "TINYFISH_API_KEY is required when SEARCH_PROVIDER=tinyfish")
+	}
+
 	xquikKey := os.Getenv("XQUIK_API_KEY")
 	if provider == "xquik" && xquikKey == "" {
 		errs = append(errs, "XQUIK_API_KEY is required when SEARCH_PROVIDER=xquik")
@@ -625,6 +631,7 @@ func Load() (*Config, error) {
 			YouDotComAPIKey:       youDotComKey,
 			TavilyAPIKey:          tavilyKey,
 			ExaAPIKey:             exaKey,
+			TinyFishAPIKey:        tinyfishKey,
 			XQuikAPIKey:           xquikKey,
 			JinaAPIKey:            os.Getenv("JINA_API_KEY"),
 			SearXNGURL:            searxngURL,

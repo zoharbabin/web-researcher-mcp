@@ -108,6 +108,7 @@ func TestExtractProviderName(t *testing.T) {
 		// surfaced an empty ToolError.Provider. Mirrors the existing searchapi
 		// case, which was already correct.
 		{"semanticscholar rate limited", fmt.Errorf("semanticscholar: rate limited: %w", circuit.ErrRateLimit), "semanticscholar"},
+		{"tinyfish rate limited", fmt.Errorf("tinyfish: rate limited (HTTP 429): %w", circuit.ErrRateLimit), "tinyfish"},
 		{"searchapi rate limited (already correct, no regression)", fmt.Errorf("searchapi: rate limited: %w", circuit.ErrRateLimit), "searchapi"},
 		// #697 review LOW finding: a bare substring match on "core:" wrongly
 		// matched inside "score:" (s-CORE:), misattributing an unrelated error

@@ -147,6 +147,19 @@ func TestLoadMissingTavilyAPIKey(t *testing.T) {
 	}
 }
 
+func TestLoadMissingTinyFishAPIKey(t *testing.T) {
+	t.Setenv("SEARCH_PROVIDER", "tinyfish")
+	t.Setenv("TINYFISH_API_KEY", "")
+
+	_, err := Load()
+	if err == nil {
+		t.Fatal("expected error when TINYFISH_API_KEY is missing under SEARCH_PROVIDER=tinyfish")
+	}
+	if !strings.Contains(err.Error(), "TINYFISH_API_KEY is required") {
+		t.Errorf("expected error about TINYFISH_API_KEY, got: %v", err)
+	}
+}
+
 // TestLoadZeroConfigDuckDuckGo pins the documented contract: with no provider
 // selected and no Google keys, the server loads cleanly (it falls back to the
 // zero-config DuckDuckGo provider at runtime). This is the keyless startup path
