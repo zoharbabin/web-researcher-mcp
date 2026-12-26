@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -708,7 +709,9 @@ func (r *Router) priorityFor(op Operation) []string {
 	if len(r.routing.Default) > 0 {
 		return r.filterAvailable(r.routing.Default)
 	}
-	return r.filterAvailable(r.allProviderNames())
+	// Nothing is configured for this operation: try every provider except the
+	// ones that must be named.
+	return r.filterAvailable(slices.DeleteFunc(r.allProviderNames(), ExplicitOnly))
 }
 
 func (r *Router) filterAvailable(names []string) []string {

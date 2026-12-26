@@ -55,6 +55,7 @@ When you search, your query goes directly to whichever provider you configured. 
 | Bluesky | Your query, sent to the Bluesky AppView public search API (keyless) | [bsky.social/about/support/privacy-policy](https://bsky.social/about/support/privacy-policy) |
 | GitHub | Your query, sent to the GitHub REST Search API (optional `GITHUB_TOKEN` raises the rate limit) | [docs.github.com/privacy](https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement) |
 | Xquik | Your query, your API key (paid X/Twitter post search) | [xquik.com](https://xquik.com/) |
+| Monid | Your query and your API key. Monid forwards the query to the upstream source (`search1api` or `sft`). Used only when you choose it | [monid.ai](https://monid.ai/) |
 | OpenAlex | Your academic query; your optional contact email if `OPENALEX_EMAIL` is set (improves rate limits) | [openalex.org/legal](https://openalex.org/legal/privacy-policy) |
 | CrossRef | Your academic query; your optional contact email if `CROSSREF_EMAIL` is set (sent as `mailto` param and in User-Agent; improves rate limits via the polite pool); also contacted for DOI retraction-status checks | [crossref.org/privacy](https://www.crossref.org/privacy/) |
 | Semantic Scholar | Your academic / citation query (optional API key) | [allenai.org/privacy-policy](https://allenai.org/privacy-policy) |

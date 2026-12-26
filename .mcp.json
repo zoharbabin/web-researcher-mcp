@@ -15,6 +15,7 @@
         "TAVILY_API_KEY": "${TAVILY_API_KEY:-}",
         "EXA_API_KEY": "${EXA_API_KEY:-}",
         "XQUIK_API_KEY": "${XQUIK_API_KEY:-}",
+        "MONID_API_KEY": "${MONID_API_KEY:-}",
         "SEARXNG_URL": "${SEARXNG_URL:-}",
         "SEARXNG_BASIC_AUTH": "${SEARXNG_BASIC_AUTH:-}",
         "SEARXNG_HEADERS": "${SEARXNG_HEADERS:-}",

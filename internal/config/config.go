@@ -193,6 +193,7 @@ type SearchConfig struct {
 	TavilyAPIKey       string
 	ExaAPIKey          string
 	XQuikAPIKey        string
+	MonidAPIKey        string
 	JinaAPIKey         string // optional; the Jina Reader scraper tier works keyless, a key raises its rate limit
 	SearXNGURL         string
 	SearXNGBasicAuth   string            // raw "user:password" for a SearXNG behind HTTP Basic auth; "" => none (never logged)
@@ -430,6 +431,11 @@ func Load() (*Config, error) {
 		errs = append(errs, "EXA_API_KEY is required when SEARCH_PROVIDER=exa")
 	}
 
+	monidKey := os.Getenv("MONID_API_KEY")
+	if provider == "monid" && monidKey == "" {
+		errs = append(errs, "MONID_API_KEY is required when SEARCH_PROVIDER=monid")
+	}
+
 	xquikKey := os.Getenv("XQUIK_API_KEY")
 	if provider == "xquik" && xquikKey == "" {
 		errs = append(errs, "XQUIK_API_KEY is required when SEARCH_PROVIDER=xquik")
@@ -630,6 +636,7 @@ func Load() (*Config, error) {
 			TavilyAPIKey:          tavilyKey,
 			ExaAPIKey:             exaKey,
 			XQuikAPIKey:           xquikKey,
+			MonidAPIKey:           monidKey,
 			JinaAPIKey:            os.Getenv("JINA_API_KEY"),
 			SearXNGURL:            searxngURL,
 			SearXNGBasicAuth:      searxngBasicAuth,

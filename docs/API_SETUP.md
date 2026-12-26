@@ -112,6 +112,23 @@ The key is sent only in the `x-api-key` header. It never appears in logs or erro
 
 ---
 
+## Monid
+
+**Paid, with free YouTube, Reddit and X search.** Monid resells third-party search endpoints.
+
+1. Create a key at [app.monid.ai/access/api-keys](https://app.monid.ai/access/api-keys).
+2. Configure:
+
+```bash
+export MONID_API_KEY=monid_live_your-key
+```
+
+3. Name it per request: `provider: "monid"`. Add `site: "youtube.com"`, `"reddit.com"` or `"x.com"` for the free search.
+
+The key is sent only to `api.monid.ai` in the `Authorization` header. See [PROVIDERS.md](PROVIDERS.md) for costs and limits.
+
+---
+
 ## Google Custom Search (Programmable Search Engine)
 
 > **Ending 2027-01-01.** Google closed its Custom Search JSON API to new customers and ends it on 2027-01-01 ([Google](https://developers.google.com/custom-search/v1/overview)). Existing keys work until then. Use Brave, Serper, SearXNG or another provider for new setups. Lenses with a `cx` rely on this API; prefer lenses with `domains` and a different provider.
