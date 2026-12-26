@@ -475,6 +475,9 @@ func main() {
 			"academicProviders", len(academicProviders), "routing", cfg.Search.Routing)
 	} else {
 		searchProvider = search.NewProvider(cfg.Search, searchDeps)
+		if notice := search.GoogleNotice(cfg.Search, time.Now()); notice != "" {
+			logger.Warn(notice)
+		}
 		logger.Info("search provider initialized", "provider", searchProvider.Name(),
 			"patentProviders", len(patentProviders),
 			"academicProviders", len(academicProviders),
