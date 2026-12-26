@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -27,12 +28,50 @@ import (
 // browser tier off the test host, and the only tool exercised (web_search) is
 // asserted for transport success, not provider results, so no API keys or
 // outbound calls are required.
+// stderrTailBytes bounds the server log a harness keeps for failure messages.
+// The server logs several hundred bytes per request, so an unbounded buffer
+// exhausts the runner's memory during the soak test.
+const stderrTailBytes = 1 << 20
+
+// tailBuffer is a concurrency-safe io.Writer that keeps the last
+// stderrTailBytes written to it.
+type tailBuffer struct {
+	mu  sync.Mutex
+	buf []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.buf = append(b.buf, p...)
+	// Trim at twice the bound so a write rarely has to copy.
+	if len(b.buf) > 2*stderrTailBytes {
+		b.buf = append(b.buf[:0], b.buf[len(b.buf)-stderrTailBytes:]...)
+	}
+	return len(p), nil
+}
+
+func (b *tailBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return string(b.buf[max(0, len(b.buf)-stderrTailBytes):])
+}
+
+// newHarnessClient keeps enough idle connections for the soak test's workers.
+// The default of 2 per host makes concurrent callers open a new socket per
+// request until the host runs out of ephemeral ports.
+func newHarnessClient() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 64
+	return &http.Client{Timeout: 10 * time.Second, Transport: tr}
+}
+
 type httpHarness struct {
 	t         *testing.T
 	cmd       *exec.Cmd
 	baseURL   string
 	sessionID string
-	stderr    *bytes.Buffer
+	stderr    *tailBuffer
 	client    *http.Client
 	extraHdr  map[string]string // headers injected on every /mcp/ request
 }
@@ -68,8 +107,8 @@ func newHTTPHarness(t *testing.T, extraEnv ...string) *httpHarness {
 	cmd := exec.CommandContext(t.Context(), binPath)
 	cmd.Env = append(os.Environ(), env...)
 
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	stderr := &tailBuffer{}
+	cmd.Stderr = stderr
 
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start HTTP server: %v", err)
@@ -79,8 +118,8 @@ func newHTTPHarness(t *testing.T, extraEnv ...string) *httpHarness {
 		t:        t,
 		cmd:      cmd,
 		baseURL:  fmt.Sprintf("http://127.0.0.1:%d", port),
-		stderr:   &stderr,
-		client:   &http.Client{Timeout: 10 * time.Second},
+		stderr:   stderr,
+		client:   newHarnessClient(),
 		extraHdr: map[string]string{},
 	}
 	t.Cleanup(h.shutdown)
