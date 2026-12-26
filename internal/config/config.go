@@ -179,7 +179,9 @@ type AuditConfig struct {
 }
 
 type SearchConfig struct {
-	Provider           string
+	Provider string
+	// ProviderImplicit is true when SEARCH_PROVIDER is unset.
+	ProviderImplicit   bool
 	Routing            string
 	GoogleAPIKey       string
 	GoogleCX           string
@@ -353,6 +355,7 @@ func Load() (*Config, error) {
 	}
 
 	provider := envOrDefault("SEARCH_PROVIDER", "google")
+	providerImplicit := os.Getenv("SEARCH_PROVIDER") == ""
 	braveKey := os.Getenv("BRAVE_API_KEY")
 	if provider == "brave" && braveKey == "" {
 		errs = append(errs, "BRAVE_API_KEY is required when SEARCH_PROVIDER=brave")
@@ -615,6 +618,7 @@ func Load() (*Config, error) {
 		GoogleCX:     googleCX,
 		Search: SearchConfig{
 			Provider:              provider,
+			ProviderImplicit:      providerImplicit,
 			Routing:               os.Getenv("SEARCH_ROUTING"),
 			GoogleAPIKey:          googleKey,
 			GoogleCX:              googleCX,
