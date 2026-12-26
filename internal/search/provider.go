@@ -368,6 +368,7 @@ func AvailableProviders(cfg config.SearchConfig, deps Deps) map[string]Provider 
 		providerDeps := Deps{
 			HTTPClient: deps.HTTPClient,
 			Breaker:    circuit.New(deps.Circuit.WithName(name)),
+			Circuit:    deps.Circuit,
 		}
 		if p := NewProviderByName(name, cfg, providerDeps); p != nil {
 			providers[name] = p

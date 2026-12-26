@@ -230,9 +230,9 @@ func TestMonid_Errors(t *testing.T) {
 		{name: "paid rate limit", reply: upstream(429), wantErr: "rate limited", is: circuit.ErrRateLimit},
 		{name: "free limit", site: "x.com", reply: upstream(429), wantErr: "50 per hour and 200 per day", is: circuit.ErrNonTripping},
 		{name: "bad key", reply: [2]any{401, `{"code":401,"message":"bad"}`}, wantErr: "HTTP 401"},
-		{name: "empty wallet", reply: [2]any{402, `{}`}, wantErr: "wallet balance is too low"},
+		{name: "empty wallet", reply: [2]any{402, `{}`}, wantErr: "wallet balance is too low", is: circuit.ErrNonTripping},
 		{name: "platform 404", reply: [2]any{404, `{}`}, wantErr: "HTTP 404"},
-		{name: "blocked", reply: [2]any{200, `{"status":"BLOCKED"}`}, wantErr: "blocked"},
+		{name: "blocked", reply: [2]any{200, `{"status":"BLOCKED"}`}, wantErr: "blocked", is: circuit.ErrNonTripping},
 		{name: "failed", reply: [2]any{200, `{"status":"FAILED"}`}, wantErr: `status "FAILED"`},
 		{name: "not json", reply: [2]any{200, `<html>`}, wantErr: "parse response"},
 		{name: "bad output", reply: completed(`[1]`), wantErr: "parse output"},
@@ -259,6 +259,42 @@ func TestMonid_Errors(t *testing.T) {
 				t.Errorf("errors.Is(%v) = false", tc.is)
 			}
 		})
+	}
+}
+
+func TestMonid_PaidFailuresDoNotBlockFreeSearch(t *testing.T) {
+	t.Parallel()
+	p, _ := newMonidTest(t,
+		[2]any{429, `{"status":"COMPLETED","providerResponse":{"httpStatus":429}}`},
+		completed(`{"posts":[{"url":"https://x.com/a/status/1","text":"Hello"}]}`))
+	if _, err := p.Web(context.Background(), WebSearchParams{Query: "mcp"}); !errors.Is(err, circuit.ErrRateLimit) {
+		t.Fatalf("paid search err = %v", err)
+	}
+	got, err := p.Web(context.Background(), WebSearchParams{Query: "mcp", Site: "x.com"})
+	if err != nil || len(got) != 1 {
+		t.Fatalf("free search after a paid 429: %d results, err %v", len(got), err)
+	}
+}
+
+func TestMonid_LongFreeQueryStaysInLimit(t *testing.T) {
+	t.Parallel()
+	p, calls := newMonidTest(t, completed(`{"videos":[]}`))
+	if _, err := p.Web(context.Background(), WebSearchParams{Query: strings.Repeat("é", 400), Site: "youtube.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len([]rune(calls()[0].body()["query"].(string))); n != 200 {
+		t.Errorf("query length = %d, want 200", n)
+	}
+}
+
+func TestMonid_NewsSourceWithPath(t *testing.T) {
+	t.Parallel()
+	p, calls := newMonidTest(t, completed(`{"results":[]}`))
+	if _, err := p.News(context.Background(), NewsSearchParams{Query: "mcp", Source: "reuters.com/world"}); err != nil {
+		t.Fatal(err)
+	}
+	if b := calls()[0].body(); b["include_sites"] != nil || b["query"] != "mcp site:reuters.com/world" {
+		t.Errorf("body = %v", b)
 	}
 }
 

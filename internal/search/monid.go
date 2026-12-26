@@ -59,6 +59,9 @@ type MonidProvider struct {
 	client  *http.Client
 	poll    time.Duration
 	deps    Deps
+	// free guards the free endpoints separately, so trouble with paid searches
+	// (rate limit, outage) does not block them, and the reverse.
+	free *circuit.Breaker
 }
 
 var _ Provider = (*MonidProvider)(nil)
@@ -71,7 +74,7 @@ func NewMonidProvider(apiKey string, deps Deps) *MonidProvider {
 	}
 	client.Timeout = monidTimeout
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &MonidProvider{apiKey: apiKey, baseURL: monidBaseURL, client: &client, poll: monidPollInterval, deps: deps}
+	return &MonidProvider{apiKey: apiKey, baseURL: monidBaseURL, client: &client, poll: monidPollInterval, deps: deps, free: circuit.New(deps.Circuit.WithName("monid-free"))}
 }
 
 // SetBaseURL overrides the API base URL for tests.
@@ -126,8 +129,12 @@ func (p *MonidProvider) News(ctx context.Context, params NewsSearchParams) ([]Ne
 		return nil, fmt.Errorf("monid: query is required")
 	}
 	body := map[string]any{"query": params.Query}
-	if params.Source != "" && bareHosts([]string{params.Source}) {
+	switch {
+	case params.Source == "":
+	case bareHosts([]string{params.Source}):
 		body["include_sites"] = []string{params.Source}
+	default:
+		body["query"] = params.Query + " site:" + params.Source
 	}
 	found, err := p.searchPaid(ctx, monidNews, body, params.NumResults, params.Freshness, params.Language)
 	if err != nil {
@@ -215,7 +222,11 @@ func (p *MonidProvider) searchFree(ctx context.Context, platform, query string, 
 		Videos []monidPost `json:"videos"`
 		Posts  []monidPost `json:"posts"`
 	}
-	body := map[string]any{"query": truncateText(query, maxQuery), "limit": monidLimit(numResults, ep.maxLimit)}
+	// The endpoint caps the query length, so cut without adding an ellipsis.
+	if runes := []rune(query); len(runes) > maxQuery {
+		query = string(runes[:maxQuery])
+	}
+	body := map[string]any{"query": query, "limit": monidLimit(numResults, ep.maxLimit)}
 	if err := p.execute(ctx, ep, body, &out); err != nil {
 		return nil, err
 	}
@@ -303,7 +314,11 @@ type monidRun struct {
 // execute runs one endpoint and decodes its output into out. "Nothing found"
 // leaves out empty and returns nil, so it never trips the circuit breaker.
 func (p *MonidProvider) execute(ctx context.Context, ep monidEndpoint, body map[string]any, out any) error {
-	return p.deps.Breaker.Execute(func() error {
+	breaker := p.deps.Breaker
+	if ep.free {
+		breaker = p.free
+	}
+	return breaker.Execute(func() error {
 		ctx, cancel := context.WithTimeout(ctx, monidTimeout)
 		defer cancel()
 
@@ -345,11 +360,11 @@ func (p *MonidProvider) execute(ctx context.Context, ep monidEndpoint, body map[
 		case status == http.StatusTooManyRequests:
 			return monidRateLimit(ep)
 		case status == http.StatusPaymentRequired:
-			return fmt.Errorf("monid: wallet balance is too low (HTTP 402). Top up at https://app.monid.ai/wallet")
+			return fmt.Errorf("monid: wallet balance is too low (HTTP 402). Top up at https://app.monid.ai/wallet: %w", circuit.ErrNonTripping)
 		case status >= http.StatusMultipleChoices:
 			return fmt.Errorf("monid: HTTP %d", status)
 		case run.Status == "BLOCKED":
-			return fmt.Errorf("monid: run blocked by a workspace control (balance, budget or run cap)")
+			return fmt.Errorf("monid: run blocked by a workspace control (balance, budget or run cap): %w", circuit.ErrNonTripping)
 		case run.Status != "COMPLETED":
 			return fmt.Errorf("monid: run ended with status %q", truncateText(run.Status, 40))
 		}
