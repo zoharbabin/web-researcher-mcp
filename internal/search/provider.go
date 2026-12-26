@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/config"
@@ -231,6 +232,27 @@ type Deps struct {
 // SupportedProviders lists all provider names that can be configured.
 var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "exa", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog"}
 
+// googleSunset is when Google ends the Custom Search JSON API.
+var googleSunset = time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
+
+// googleRetired reports whether Google keys alone should no longer select the
+// Google provider: its API has ended and SEARCH_PROVIDER does not ask for it.
+func googleRetired(cfg config.SearchConfig, now time.Time) bool {
+	return cfg.ProviderImplicit && !now.Before(googleSunset)
+}
+
+// GoogleNotice returns a startup warning for a single-provider setup that
+// relies on Google, or "" when there is nothing to say.
+func GoogleNotice(cfg config.SearchConfig, now time.Time) string {
+	if cfg.Provider != "google" || cfg.GoogleAPIKey == "" || cfg.GoogleCX == "" {
+		return ""
+	}
+	if googleRetired(cfg, now) {
+		return "Google's Custom Search JSON API ended on 2027-01-01, so DuckDuckGo is used. Set SEARCH_PROVIDER or SEARCH_ROUTING to choose another provider"
+	}
+	return "Google's Custom Search JSON API ends on 2027-01-01. Set SEARCH_PROVIDER or SEARCH_ROUTING to another provider"
+}
+
 func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 	switch cfg.Provider {
 	case "brave":
@@ -262,7 +284,7 @@ func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 	case "degoog":
 		return NewDegoogProvider(cfg.DegoogURL, cfg.DegoogAPIKey, deps)
 	default:
-		if cfg.GoogleAPIKey != "" && cfg.GoogleCX != "" {
+		if cfg.GoogleAPIKey != "" && cfg.GoogleCX != "" && !googleRetired(cfg, time.Now()) {
 			return NewGoogleProvider(cfg.GoogleAPIKey, cfg.GoogleCX, deps)
 		}
 		return NewDuckDuckGoProvider(deps)

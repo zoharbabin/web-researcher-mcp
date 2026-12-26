@@ -60,8 +60,8 @@ Perform a web search and return structured result URLs with metadata. When the q
 | `language` | string | no | — | ISO 639-1 code |
 | `site` | string | no | — | Single-domain restriction (cannot combine with `sites`) |
 | `sites` | []string | no | — | Multi-domain restriction, OR-joined into `site:` operators (up to 10; cannot combine with `site`) |
-| `exact_terms` | string | no | — | Exact phrase match |
-| `exclude_terms` | string | no | — | Terms to exclude |
+| `exact_terms` | string | no | — | Phrase that must appear verbatim. Sent to web engines as a quoted phrase; `hackernews`, `reddit`, `bluesky`, `github` and `xquik` ignore it |
+| `exclude_terms` | string | no | — | Terms to exclude, space-separated. Sent to web engines as `-term`; the same niche providers ignore it |
 | `country` | string | no | — | ISO 3166-1 alpha-2. Biases ranking toward that country; strength is provider-dependent (#641) — it does not guarantee every result originates there |
 | `lens` | string | no | — | Domain lens (overrides `site`/`sites`). See `lenses/` directory for available lenses. For engineering/API questions use `docs` (official references) or `programming` (docs, tutorials, Q&A) — `tech` is technology news and industry journalism, not engineering documentation |
 | `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Returns error listing available providers if unknown |

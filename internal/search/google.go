@@ -83,12 +83,6 @@ func (g *GoogleProvider) doWebSearch(ctx context.Context, params WebSearchParams
 		q.Set("cr", "country"+strings.ToUpper(params.Country))
 		q.Set("gl", strings.ToLower(params.Country))
 	}
-	if params.ExactTerms != "" {
-		q.Set("exactTerms", params.ExactTerms)
-	}
-	if params.ExcludeTerms != "" {
-		q.Set("excludeTerms", params.ExcludeTerms)
-	}
 	if params.TimeRange != "" {
 		q.Set("dateRestrict", mapTimeRange(params.TimeRange))
 	}
@@ -234,23 +228,6 @@ func (g *GoogleProvider) doRequest(ctx context.Context, apiURL string) (*googleR
 	return &result, nil
 }
 
-// WebWithSiteRestriction performs a site-restricted search (works forever, unaffected by sunset)
-func (g *GoogleProvider) WebWithSiteRestriction(ctx context.Context, query string, sites []string, numResults int) ([]SearchResult, error) {
-	siteQuery := query
-	if len(sites) > 0 {
-		siteOps := make([]string, len(sites))
-		for i, s := range sites {
-			siteOps[i] = "site:" + s
-		}
-		siteQuery = query + " (" + strings.Join(siteOps, " OR ") + ")"
-	}
-
-	return g.doWebSearch(ctx, WebSearchParams{
-		Query:      siteQuery,
-		NumResults: numResults,
-	})
-}
-
 type googleResponse struct {
 	Items []googleItem `json:"items"`
 }
@@ -304,8 +281,18 @@ type googleImage struct {
 // degoog).
 // Site and Sites are mutually exclusive by the time params reaches here (the
 // tool layer enforces it), so at most one branch ever fires.
+// buildQuery renders the request as one query string with the search operators
+// web engines share: a quoted phrase, -term exclusions and site: scoping.
 func buildQuery(params WebSearchParams) string {
 	query := params.Query
+	if phrase := strings.TrimSpace(strings.ReplaceAll(params.ExactTerms, `"`, "")); phrase != "" {
+		query += ` "` + phrase + `"`
+	}
+	for _, term := range strings.Fields(params.ExcludeTerms) {
+		if term = strings.TrimLeft(term, "-"); term != "" {
+			query += " -" + term
+		}
+	}
 	if params.Site != "" {
 		query += " site:" + params.Site
 	} else if len(params.Sites) > 0 {

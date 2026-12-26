@@ -44,8 +44,8 @@ type webSearchInput struct {
 	Language     string   `json:"language,omitempty" jsonschema:"Filter by language using ISO 639-1 code (e.g. en, fr, de)."`
 	Site         string   `json:"site,omitempty" jsonschema:"Restrict to a single domain (e.g. stackoverflow.com). Cannot combine with sites."`
 	Sites        []string `json:"sites,omitempty" jsonschema:"Restrict to a set of domains (up to 10, OR-joined), e.g. [\"stackoverflow.com\", \"github.com\"]. Cannot combine with site."`
-	ExactTerms   string   `json:"exact_terms,omitempty" jsonschema:"Phrase that must appear verbatim in results."`
-	ExcludeTerms string   `json:"exclude_terms,omitempty" jsonschema:"Terms to exclude from results (space-separated)."`
+	ExactTerms   string   `json:"exact_terms,omitempty" jsonschema:"Phrase that must appear verbatim in results. Sent to web engines as a quoted phrase; hackernews, reddit, bluesky, github and xquik ignore it."`
+	ExcludeTerms string   `json:"exclude_terms,omitempty" jsonschema:"Terms to exclude from results (space-separated). Sent to web engines as -term; hackernews, reddit, bluesky, github and xquik ignore it."`
 	Country      string   `json:"country,omitempty" jsonschema:"ISO 3166-1 alpha-2 country (e.g. US, GB) to bias ranking; strength varies by provider, results may still come from elsewhere."`
 	Lens         string   `json:"lens,omitempty" jsonschema:"Search trusted sites for a field: docs, academic, academic-extended, clinical, security, investigative_records, programming, devops, news, tech, legal, medical, finance, science, government, awesome-lists. Engineering/API questions: docs (official references) or programming (docs, tutorials, Q&A); tech is industry news. One lens at a time; overrides site/sites."`
 	Provider     string   `json:"provider,omitempty" jsonschema:"Search engine to use. Empty = default. Errors if not configured."`
