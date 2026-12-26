@@ -401,6 +401,7 @@ Set `SEARCH_PROVIDER=<name>` and supply that provider's key. Every provider work
 | Bluesky | `bluesky` | none | Built in — zero config (public AT Protocol API) |
 | GitHub | `github` | none (`GITHUB_TOKEN` optional, raises rate limit) | Built in — zero config (public REST Search API) |
 | Xquik | `xquik` | `XQUIK_API_KEY` | [dashboard.xquik.com](https://dashboard.xquik.com/) |
+| Monid | `monid` | `MONID_API_KEY` | [app.monid.ai](https://app.monid.ai/access/api-keys) |
 
 > **Google PSE is ending.** Google closed its Custom Search JSON API to new customers and shuts it down on 2027-01-01 ([Google](https://developers.google.com/custom-search/v1/overview)). Existing keys work until then. For new setups, use Brave, Serper, SearXNG, or another provider. From that date, Google keys alone no longer select Google when `SEARCH_PROVIDER` is unset: the server uses DuckDuckGo.
 
@@ -472,6 +473,7 @@ You choose which search engine powers your research. All of them work with lense
 | **Bluesky** | Bluesky only | — | — | Zero-config (public AT Protocol API); searches Bluesky posts, not the full web |
 | **GitHub** | GitHub only | — | Yes | Zero-config (public REST Search API); searches issues/PRs, not the full web |
 | **Xquik** | X/Twitter only | — | Yes | Searches X posts, not the full web; needs `XQUIK_API_KEY` |
+| **Monid** | Yes | — | Yes | Paid, with free YouTube, Reddit and X search; used only when named; needs `MONID_API_KEY` |
 
 ### Multiple Providers (recommended)
 

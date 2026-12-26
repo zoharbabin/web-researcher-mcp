@@ -230,7 +230,11 @@ type Deps struct {
 }
 
 // SupportedProviders lists all provider names that can be configured.
-var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "exa", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog"}
+var SupportedProviders = []string{"google", "brave", "serper", "searxng", "searchapi", "youcom", "duckduckgo", "tavily", "exa", "hackernews", "reddit", "bluesky", "github", "xquik", "degoog", "monid"}
+
+// ExplicitOnly reports whether a provider can charge per call and so must be
+// named by the operator or caller. Routing and fallback never pick it on their own.
+func ExplicitOnly(name string) bool { return name == "monid" }
 
 // googleSunset is when Google ends the Custom Search JSON API.
 var googleSunset = time.Date(2027, time.January, 1, 0, 0, 0, 0, time.UTC)
@@ -283,6 +287,8 @@ func NewProvider(cfg config.SearchConfig, deps Deps) Provider {
 		return NewXQuikProvider(cfg.XQuikAPIKey, deps)
 	case "degoog":
 		return NewDegoogProvider(cfg.DegoogURL, cfg.DegoogAPIKey, deps)
+	case "monid":
+		return NewMonidProvider(cfg.MonidAPIKey, deps)
 	default:
 		if cfg.GoogleAPIKey != "" && cfg.GoogleCX != "" && !googleRetired(cfg, time.Now()) {
 			return NewGoogleProvider(cfg.GoogleAPIKey, cfg.GoogleCX, deps)
@@ -345,6 +351,10 @@ func NewProviderByName(name string, cfg config.SearchConfig, deps Deps) Provider
 		if cfg.DegoogURL != "" {
 			return NewDegoogProvider(cfg.DegoogURL, cfg.DegoogAPIKey, deps)
 		}
+	case "monid":
+		if cfg.MonidAPIKey != "" {
+			return NewMonidProvider(cfg.MonidAPIKey, deps)
+		}
 	}
 	return nil
 }
@@ -358,6 +368,7 @@ func AvailableProviders(cfg config.SearchConfig, deps Deps) map[string]Provider 
 		providerDeps := Deps{
 			HTTPClient: deps.HTTPClient,
 			Breaker:    circuit.New(deps.Circuit.WithName(name)),
+			Circuit:    deps.Circuit,
 		}
 		if p := NewProviderByName(name, cfg, providerDeps); p != nil {
 			providers[name] = p

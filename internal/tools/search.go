@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -511,7 +512,8 @@ func resolveProviderFor(deps Dependencies, providerName string, op search.Operat
 	if providerName != "" {
 		return nil, "", unsupportedOperationResponse(deps, op, hintProviderName(p))
 	}
-	alts := healthyAlternatives(deps, p.Name(), op)
+	// A provider that charges per call is never substituted in silently.
+	alts := slices.DeleteFunc(healthyAlternatives(deps, p.Name(), op), search.ExplicitOnly)
 	if len(alts) == 0 {
 		return nil, "", unsupportedOperationResponse(deps, op, hintProviderName(p))
 	}

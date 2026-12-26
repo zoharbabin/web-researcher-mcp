@@ -46,6 +46,7 @@ Understanding what backs each provider helps you reason about result overlap and
 | **[Bluesky](https://bsky.app/)** | Niche | AT Protocol AppView (`public.api.bsky.app`) — Bluesky posts only |
 | **[GitHub](https://docs.github.com/en/rest/search/search)** | Niche | GitHub REST Search API — issues and pull requests only |
 | **[Xquik](https://xquik.com/)** | Niche | Xquik REST API — public X/Twitter posts with engagement counts only |
+| **[Monid](https://monid.ai/)** | Aggregator | Paid data-endpoint marketplace: `search1api` for web and news, `sft` for free YouTube, Reddit and X search |
 | **[degoog](https://github.com/degoog-org/degoog)** | Meta-search | Self-hosted. Sends each query to the engines you install (DuckDuckGo, Bing, Startpage, Brave, Wikipedia and others) and merges their results |
 
 > **Google PSE is ending.** Google closed its Custom Search JSON API to new customers and ends it on 2027-01-01 ([Google](https://developers.google.com/custom-search/v1/overview)). Existing keys work until then. Use Brave, Serper, SearXNG or another provider for new setups.
@@ -74,6 +75,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[Bluesky](https://bsky.app/)** | ✓ | — | — | — | — |
 | **[GitHub](https://docs.github.com/en/rest/search/search)** | ✓ | — | ✓ | — | — |
 | **[Xquik](https://xquik.com/)** | ✓ | — | ✓ | — | — |
+| **[Monid](https://monid.ai/)** | ✓ | — | ✓ | — | — |
 | **[degoog](https://github.com/degoog-org/degoog)** | ✓ | ✓ | ✓ | — | — |
 
 **Notes:**
@@ -102,6 +104,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | **[Exa](https://exa.ai/)** | 1,000 requests/month | Per call beyond free tier |
 | **[Tavily](https://app.tavily.com/)** | Monthly dev credits | Paid plans |
 | **[Xquik](https://xquik.com/#pricing)** | No free tier documented | Metered credits; current rates appear on the pricing and checkout pages |
+| **[Monid](https://monid.ai/)** | YouTube, Reddit and X search: 50/hour, 200/day | Other searches are about $0.001 each, from a prepaid wallet |
 | **[degoog](https://github.com/degoog-org/degoog)** | No API quota; the upstream engines throttle or block heavy use | Free (self-hosted) |
 
 ---
@@ -123,6 +126,7 @@ Which tools each web search provider enables. `—` means the provider does not 
 | Bluesky community signal | [Bluesky](https://bsky.app/) |
 | GitHub issue and PR search | [GitHub](https://docs.github.com/en/rest/search/search) |
 | X/Twitter post search with engagement counts | [Xquik](https://xquik.com/) |
+| YouTube search, or Reddit and X without their own keys | [Monid](https://monid.ai/) (name it with `provider: "monid"`) |
 | Self-hosted metasearch with no API keys | [degoog](https://github.com/degoog-org/degoog) (you install the engines) |
 | Maximum reliability | `SEARCH_ROUTING=brave,google,serper` (three independent providers) |
 
@@ -157,6 +161,20 @@ Which tools each web search provider enables. `—` means the provider does not 
 **[Xquik](https://xquik.com/)** — Searches public X/Twitter posts through Xquik's paid REST API. `web_search` requests engagement-ranked `Top` results; `news_search` requests chronological `Latest` results. Each call returns at most 10 posts with likes, reposts, replies, views, author, timestamp, and canonical `x.com` URL. Image search is unsupported. This is a niche social-data provider, not a general-web index. Xquik is an independent third-party service and is not affiliated with X Corp.
 
 The integration uses the operator's own key for direct API calls. It does not pool credentials or resell Xquik access. Xquik's [Terms of Service](https://xquik.com/en/terms) permit REST API and automation use, while requiring a lawful basis and any needed permissions for each search and reuse. The terms prohibit reselling data or access without every required permission. Operators planning downstream redistribution or a hosted multi-user service must confirm their use and permissions comply.
+
+**[Monid](https://monid.ai/docs/api/overview)** is a marketplace that resells third-party data endpoints. Set `MONID_API_KEY` and pass `provider: "monid"`, or set `SEARCH_PROVIDER=monid`. Because calls can cost money, routing and fallback never pick it unless you list it in `SEARCH_ROUTING`.
+
+| Request | Endpoint | Cost |
+|---|---|---|
+| `web_search` with `site` youtube.com, reddit.com or x.com | `sft` free search | Free |
+| The same with `time_range` | `search1api /search` | Paid |
+| Any other `web_search` | `search1api /search` | Paid |
+| `news_search` | `search1api /news` | Paid |
+
+- **Two companies see each query:** Monid and the upstream source.
+- **Free search is slow and limited.** Calls take 5 to 40 seconds. Reddit covers the last month only.
+- **Dates.** `search1api` rounds YouTube dates to whole years, so use the free path when the date matters.
+- **Failures.** "Nothing found" is an empty result. A free-limit error states the limit and does not open the circuit breaker.
 
 **[degoog](https://github.com/degoog-org/degoog)** is a self-hosted metasearch engine. It sends each query to the engines you install and merges them, and this server reads its JSON API (`/api/search`). It serves web, image and news search with no API keys. Setup is in [API_SETUP.md](API_SETUP.md#degoog-self-hosted). Know these limits:
 

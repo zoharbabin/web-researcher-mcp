@@ -30,7 +30,7 @@
         },
         {
           "name": "SEARCH_PROVIDER",
-          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, or degoog",
+          "description": "Search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, or monid",
           "isRequired": false
         },
         {
@@ -87,6 +87,12 @@
         {
           "name": "XQUIK_API_KEY",
           "description": "Xquik API key (metered X/Twitter post search provider)",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "MONID_API_KEY",
+          "description": "Monid API key (opt-in search provider; some calls are paid)",
           "isRequired": false,
           "isSecret": true
         },

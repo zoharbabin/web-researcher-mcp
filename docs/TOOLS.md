@@ -64,7 +64,7 @@ Perform a web search and return structured result URLs with metadata. When the q
 | `exclude_terms` | string | no | — | Terms to exclude, space-separated. Sent to web engines as `-term`; the same niche providers ignore it |
 | `country` | string | no | — | ISO 3166-1 alpha-2. Biases ranking toward that country; strength is provider-dependent (#641) — it does not guarantee every result originates there |
 | `lens` | string | no | — | Domain lens (overrides `site`/`sites`). See `lenses/` directory for available lenses. For engineering/API questions use `docs` (official references) or `programming` (docs, tutorials, Q&A) — `tech` is technology news and industry journalism, not engineering documentation |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Returns error listing available providers if unknown |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid. Returns error listing available providers if unknown |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | When you are checking a specific claim, set `claim`. Each result is evaluated against its title, snippet, and extra snippets and gains a `claimSignal`, so you can choose which pages to read (#66, #633). Evidence only — never a verdict |
 
@@ -539,7 +539,7 @@ Combined search + scrape pipeline with quality scoring, deduplication, and sourc
 | `max_length_per_source` | int | no | 50000 | Bytes |
 | `total_max_length` | int | no | 300000 | Bytes |
 | `filter_by_query` | bool | no | false, except true when `claim` is set (#640) | — |
-| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
+| `provider` | string | no | — | Force search provider for the search phase: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 | `claim` | string | no | — | Optional claim to evaluate against each source; when set, each source gains `keySentences` + `claimSignal` (#66). Evidence only — never a verdict |
 
@@ -694,7 +694,7 @@ When a result is large enough to cross the [Large-Payload Linking](#large-payloa
 | `safe` | string | no | `medium` | off, medium, high. On **Brave images** only `off` and `strict` apply (any non-`off` maps to `strict`). |
 | `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave, Google and degoog (`region`). |
 | `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave (`search_lang`), Google (`lr`) and degoog (`lang`). |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid |
 
 ### Output Schema
 
@@ -747,7 +747,7 @@ type ImageResult struct {
 | `country` | string | no | — | ISO 3166-1 alpha-2 (e.g. `us`, `gb`). Honored by Brave news and degoog (`region`). |
 | `language` | string | no | — | BCP 47 / 2-letter code (e.g. `en`, `de`). Honored by Brave news (`search_lang`) and degoog (`lang`). |
 | `safe` | string | no | — | SafeSearch level: off, moderate, strict. Honored by Brave news. |
-| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog |
+| `provider` | string | no | — | Force search provider: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session |
 
 ### Output Schema
@@ -812,7 +812,7 @@ On a zero-result response, `hints` carries the same `ZeroResultHints` object as 
 | `sort_by` | string | no | `relevance` | relevance, date |
 | `open_access` | bool | no | false | Only return open-access papers |
 | `full_text` | bool | no | false | Fetch PMC full text for open-access biomedical articles with a PubMed Central ID. Only effective when the `pubmed` provider is active. Substantially increases response time |
-| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, hackernews, reddit, bluesky, github, xquik, degoog (web fallback) |
+| `provider` | string | no | — | Force provider: openalex, crossref, pubmed, semanticscholar, core, exa, scholarapi (academic APIs), or google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, hackernews, reddit, bluesky, github, xquik, degoog, monid (web fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -882,7 +882,7 @@ arxiv.org, pubmed.ncbi.nlm.nih.gov, scholar.google.com, ieeexplore.ieee.org, dl.
 | `cpc_code` | string | no | — | CPC classification (e.g., G06F) — enforced as a structured filter by every dedicated provider, not appended as free text (#530) |
 | `year_from` | int | no | — | Only patents filed in or after this year |
 | `year_to` | int | no | — | Only patents filed in or before this year |
-| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog (web search fallback) |
+| `provider` | string | no | — | Force provider: searchapi, epo, lens, uspto (patent-only APIs), or google, brave, serper, searxng, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid (web search fallback) |
 | `sessionId` | string | no | — | Link results to a `sequential_search` session; sources are auto-recorded for recovery after context loss |
 
 ### Output Fields
@@ -2054,7 +2054,7 @@ Save a search query to monitor for new results over time. Runs the query once no
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | The search query to monitor (1-500 chars) |
-| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
+| `provider` | string | no | Search provider to use: google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid. Must match what's passed to `monitor_query_check` for the same monitor. Empty uses the configured default |
 | `ttl_days` | int | no | Retention in days (1-90, default 30). After expiry the monitor is silently dropped |
 
 ### Output Schema
@@ -2094,7 +2094,7 @@ Check a query saved with `monitor_query_save` for new results since the last che
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
 | `query` | string | yes | Must match the query passed to `monitor_query_save` |
-| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog. Must match the provider used in `monitor_query_save` (or both empty for the default) |
+| `provider` | string | no | google, brave, serper, searxng, searchapi, youcom, duckduckgo, tavily, exa, hackernews, reddit, bluesky, github, xquik, degoog, monid. Must match the provider used in `monitor_query_save` (or both empty for the default) |
 
 ### Output Schema
 
@@ -2389,6 +2389,7 @@ These are upstream behaviors we cannot control — they reflect how the underlyi
 | Reddit | `web_search` / `news_search` only (no Images); `time_range` maps to Reddit's `t=` parameter (hour/day/week/month/year, default month); `num_results` capped at 25 (RSS feed hard limit); no API key required (`SEARCH_PROVIDER=reddit` or `provider: reddit` per-call) | Reddit Atom RSS search feed only; community discussion content, not a general-web index |
 | Bluesky | `web_search` only (no Images, no News); `num_results` 1–100 (values outside that range reset to 10); no API key required (`SEARCH_PROVIDER=bluesky` or `provider: "bluesky"` per-call); AT Protocol URIs converted to `bsky.app` HTTPS URLs | AT Protocol public AppView only — not a general-web index; use only for Bluesky community signal |
 | degoog | Results depend on the engines the operator installed. No engine for the type, or no usable result with at least one failed engine, returns an error (Router falls back; the breaker does not open). An image reply with every engine ok but no usable image also returns an error. `safe` applies to images only; `offset` and image size/type/color filters are ignored; news `time_range=hour` is sent as `day` with a `warning`; image links are the original URLs decoded from degoog's proxy paths; requires `DEGOOG_URL` | Self-hosted metasearch, not an index; degoog caches engine answers for up to 12 hours |
+| Monid | `web_search` and `news_search` only; no Images. `site` of youtube.com, reddit.com or x.com uses a free endpoint (50/hour, 200/day); other requests are paid; requires `MONID_API_KEY` | Never chosen unless named |
 | Xquik | `web_search` uses engagement-ranked `Top`; `news_search` uses chronological `Latest`; no Images; `num_results` capped at 10; requires `XQUIK_API_KEY` | Paid X/Twitter post search, not a general-web index; calls consume metered credits |
 
 These are not errors in web-researcher-mcp. The tool faithfully passes parameters to the upstream API and returns whatever the API provides.
