@@ -14,6 +14,8 @@ import (
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/go-rod/stealth"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 )
 
 type browserPool struct {
@@ -37,7 +39,7 @@ var (
 // within idleTimeout, it is closed automatically, bounding how long a single
 // browser-tier scrape pins a Chromium process — and its macOS Dock icon —
 // after activity stops. Zero disables the idle-close timer.
-func getBrowserPool(chromePath string, maxPages int, idleTimeout time.Duration) *browserPool {
+func getBrowserPool(chromePath string, noSandbox bool, maxPages int, idleTimeout time.Duration) *browserPool {
 	poolOnce.Do(func() {
 		pool = &browserPool{}
 	})
@@ -54,7 +56,7 @@ func getBrowserPool(chromePath string, maxPages int, idleTimeout time.Duration) 
 		pool.closeLocked()
 	}
 	if pool.browser == nil {
-		pool.init(chromePath)
+		pool.init(chromePath, noSandbox)
 	}
 	pool.idleTimeout = idleTimeout
 	if pool.browser != nil {
@@ -147,18 +149,21 @@ func (bp *browserPool) connectedLocked() bool {
 	return err == nil
 }
 
-func (bp *browserPool) init(chromePath string) {
-	l := launcher.New()
-	if chromePath != "" {
-		l = l.Bin(chromePath)
+func (bp *browserPool) init(chromePath string, noSandbox bool) {
+	bp.initErr = nil
+	// Bounded by the probe's own timeout: a relaunch must not be cut short by
+	// one caller's deadline, since every later caller shares this browser.
+	engine, err := chrome.Select(context.Background(), chromePath, noSandbox)
+	if err != nil {
+		bp.initErr = fmt.Errorf("chrome launch failed: %w", err)
+		slog.Warn("browser pool init failed", "phase", "select", "error", err, "chromePath", chromePath)
+		return
 	}
-	// Use --headless=new (Chrome 112+): better GPU-pipeline parity with headed
-	// Chrome and does NOT embed "HeadlessChrome/X.Y.Z" in the UA string (legacy
-	// --headless embeds it; go-rod/stealth does not patch the UA at all).
-	l = l.HeadlessNew(true).
+	// --headless=new (Chrome 112+): better GPU-pipeline parity with headed Chrome.
+	l := launcher.New().Bin(engine.Bin).HeadlessNew(true).
 		Set("disable-gpu").
-		Set("no-sandbox").
 		Set("disable-dev-shm-usage").
+		Set("accept-lang", "en-US,en").
 		Set("no-first-run").
 		// Delete the two automation-signal flags that go-rod's launcher.New() adds
 		// unconditionally and that bot-wall systems detect before any JS runs.
@@ -182,6 +187,9 @@ func (bp *browserPool) init(chromePath string) {
 		// flag level. Redundant after deleting enable-automation (Blink will not
 		// set the property), but harmless as a second layer.
 		Set("disable-blink-features", "AutomationControlled")
+	// The browser reports its real version and operating system, to pages and to
+	// their workers alike, and runs sandboxed where the system allows it.
+	l = engine.Apply(l, true)
 
 	controlURL, err := l.Launch()
 	if err != nil {
@@ -190,7 +198,8 @@ func (bp *browserPool) init(chromePath string) {
 		return
 	}
 
-	browser := rod.New().ControlURL(controlURL)
+	// Without NoDefaultDevice go-rod emulates a 2023 Chrome on a Mac.
+	browser := rod.New().ControlURL(controlURL).NoDefaultDevice()
 	if err := browser.Connect(); err != nil {
 		bp.initErr = fmt.Errorf("chrome connect failed: %w", err)
 		slog.Warn("browser pool init failed", "phase", "connect", "error", err)
@@ -272,7 +281,7 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	bp := getBrowserPool(p.config.ChromePath, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
+	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
 	browser := bp.acquire()
 	defer bp.release()
 
@@ -340,26 +349,10 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		return nil, err
 	}
 
-	// CDP-level UA override: pins a real macOS Chrome UA on every network
-	// request this page makes. go-rod/stealth does not patch the UA string at
-	// all; --headless=new avoids "HeadlessChrome" in the Blink-generated UA, but
-	// a CDP override is the definitive fix and also locks the Accept-Language and
-	// platform hints to values consistent with a real macOS user.
-	// stealthUA is a compile-time constant — never derived from config or input.
-	const stealthUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-		"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	if err := page.SetUserAgent(&proto.NetworkSetUserAgentOverride{
-		UserAgent:      stealthUA,
-		AcceptLanguage: "en-US,en;q=0.9",
-		Platform:       "MacIntel",
-	}); err != nil {
-		slog.Warn("browser UA override failed", "url", url, "error", err)
-	}
-
 	// CDP timezone emulation: a UTC system timezone on a US-geolocated IP is a
 	// detectable mismatch used by Cloudflare Turnstile and PerimeterX. Pinning to
 	// America/New_York (most common US timezone by population) is consistent with
-	// the macOS/US UA above. Non-fatal: older Chromium builds may not support it.
+	// the en-US language above. Non-fatal: older Chromium builds may not support it.
 	if err := (proto.EmulationSetTimezoneOverride{
 		TimezoneID: "America/New_York",
 	}).Call(page); err != nil {

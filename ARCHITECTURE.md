@@ -238,7 +238,7 @@ These reach operators through read-only MCP Resources (`diagnostics://errors/rec
 |---------|---------|-----|
 | MCP Protocol | `github.com/modelcontextprotocol/go-sdk` | Official MCP SDK, full spec compliance |
 | HTML Parsing | `github.com/PuerkitoBio/goquery` | jQuery-style CSS selectors |
-| Headless Browser | `github.com/go-rod/rod` + `go-rod/stealth` | DevTools Protocol, auto-download Chromium, anti-detection |
+| Headless Browser | `github.com/go-rod/rod` + `go-rod/stealth` | DevTools Protocol, uses the installed Chrome/Chromium/Edge (`internal/chrome`), anti-detection |
 | In-Memory Cache | Custom `sync.RWMutex` + map | Expiry-ordered eviction with TTL, size-bounded |
 | Disk Cache | File-based with AES-256-GCM | Custom implementation, no external dependency |
 | JWT/JWKS | Custom RS256 implementation | Minimal, no external JWT library |
@@ -288,7 +288,7 @@ Full specification: see `docs/ERROR_HANDLING.md`.
 
 ## Binary Output
 
-Single static binary with no runtime dependencies except optional Chromium for JS rendering (auto-downloaded by go-rod on first headless scrape). The published Docker image bundles Chromium with `CHROME_PATH` preset, so JavaScript rendering works out of the box with no download.
+Single static binary with no runtime dependencies except an optional Chrome, Chromium or Edge for JS rendering. The published Docker image bundles Chromium with `CHROME_PATH` preset, so JavaScript rendering works out of the box with no download.
 
 ```bash
 go build -o web-researcher-mcp ./cmd/web-researcher-mcp   # Build

@@ -294,7 +294,7 @@ The Docker image ships with full rendering capabilities:
 - Multi-stage build (no build tools in runtime image)
 - All images signed with cosign (verify with `cosign verify`)
 
-The image includes Chromium because accurate research requires rendering JavaScript-heavy pages. Chromium is launched with `--no-sandbox`; container-level isolation (non-root UID 65534, network policies) provides the sandboxing boundary. Chromium's attack surface is mitigated by: non-root execution, bounded concurrency (single browser instance shared across goroutines; page concurrency capped by MaxBrowserConcurrency, a pool independent of the fast-tier MaxConcurrency, #472), SSRF protection on all URLs before they reach the browser, and container-level network restrictions.
+The image includes Chromium because accurate research requires rendering JavaScript-heavy pages. In these images Chromium is launched with `--no-sandbox` (`CHROME_NO_SANDBOX=true`), because Chrome's sandbox cannot start in them; container-level isolation (non-root UID 65534, network policies) provides the sandboxing boundary. Outside a container the server keeps Chrome's sandbox on. Chromium's attack surface is mitigated by: non-root execution, bounded concurrency (single browser instance shared across goroutines; page concurrency capped by MaxBrowserConcurrency, a pool independent of the fast-tier MaxConcurrency, #472), SSRF protection on all URLs before they reach the browser, and container-level network restrictions.
 
 Deployment recommendations:
 

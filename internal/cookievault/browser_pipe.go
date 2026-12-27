@@ -91,7 +91,8 @@ func launchPipe(o BrowserLaunch) (*ProfileBrowser, error) {
 	pb.closePipes = func() { _ = toBrowserW.Close(); _ = fromBrowserR.Close() }
 
 	client := cdp.New().Start(&pipeTransport{out: toBrowserW, in: bufio.NewReader(fromBrowserR)})
-	br := rod.New().Client(client)
+	// Without this go-rod emulates a 2023 Chrome on a Mac on every page.
+	br := rod.New().Client(client).NoDefaultDevice()
 	if err := connectWithin(br, browserConnectWait); err != nil {
 		pb.closePipes() // the browser exits when its pipe closes
 		pb.Shutdown()

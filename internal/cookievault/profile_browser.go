@@ -9,12 +9,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 )
 
 // ErrBrowserLaunch is returned when the browser cannot be started or reached.
@@ -26,19 +29,16 @@ const (
 	browserCloseWait   = 5 * time.Second
 )
 
-// lookPath finds an installed browser; a variable so tests can stub it.
-var lookPath = launcher.LookPath
+// candidates finds the browsers to use; a variable so tests can stub it.
+var candidates = chrome.Candidates
 
 // ResolveBrowser returns the explicit chromePath, else the browser installed on
 // the machine (Chrome first), else "" (go-rod then downloads Chromium). Login
 // and profile scrape both use it, so a profile is always opened by the binary
 // that created it (see issue #775).
 func ResolveBrowser(chromePath string) string {
-	if chromePath != "" {
-		return chromePath
-	}
-	if bin, ok := lookPath(); ok {
-		return bin
+	if c := candidates(chromePath); len(c) > 0 {
+		return c[0]
 	}
 	return ""
 }
@@ -48,15 +48,17 @@ type BrowserLaunch struct {
 	Bin      string // browser binary; "" lets go-rod pick one
 	Dir      string // profile (user data) dir; never deleted here
 	Headless bool
-	// NoSandbox turns Chrome's sandbox off. Set it only where the OS cannot run the
-	// sandbox (a container without user namespaces, CI); root always needs it.
+	// NoSandbox turns Chrome's sandbox off (CHROME_NO_SANDBOX). LaunchBrowser
+	// also turns it off where this system cannot run it; see chrome.Probe.
 	NoSandbox bool
+
+	engine chrome.Engine // set by LaunchBrowser
 }
 
 // newLauncher builds the flags. Login and scrape share them so the profile sees
-// the same browser both times. There is deliberately no user-agent, timezone,
-// stealth or incognito override: LinkedIn kept a profile signed in for 13 h
-// without any (issue #775, rule 7). Add one only with a failing live test.
+// the same browser both times. A visible window reports itself unchanged; a
+// headless start reports what that window would (chrome.Engine). There is
+// deliberately no timezone, stealth or incognito override (issue #775, rule 7).
 func (o BrowserLaunch) newLauncher() *launcher.Launcher {
 	l := launcher.New().
 		UserDataDir(o.Dir).
@@ -77,10 +79,9 @@ func (o BrowserLaunch) newLauncher() *launcher.Launcher {
 	} else {
 		l = l.Headless(false)
 	}
-	if o.NoSandbox || os.Geteuid() == 0 {
-		l = l.Set("no-sandbox").Set("disable-dev-shm-usage")
-	}
-	return l
+	e := o.engine
+	e.NoSandbox = o.NoSandbox || e.NoSandbox || (runtime.GOOS == "linux" && os.Geteuid() == 0)
+	return e.Apply(l, o.Headless)
 }
 
 // ProfileBrowser is a running browser on a profile dir.
@@ -104,6 +105,12 @@ type ProfileBrowser struct {
 // retried once, after clearing stale singleton locks, because a browser that was
 // killed earlier can leave them behind. Always call Shutdown.
 func LaunchBrowser(o BrowserLaunch) (*ProfileBrowser, error) {
+	if o.Bin != "" {
+		// On a failed probe the launch below reports its own error.
+		if e, err := chrome.Probe(context.Background(), o.Bin, o.NoSandbox); err == nil {
+			o.engine = e
+		}
+	}
 	b, err := launchOnce(o)
 	if err == nil {
 		return b, nil
@@ -134,7 +141,7 @@ func launchOnce(o BrowserLaunch) (*ProfileBrowser, error) {
 		l.Kill()
 		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
 	}
-	br := rod.New().ControlURL(controlURL)
+	br := rod.New().ControlURL(controlURL).NoDefaultDevice()
 	if err := br.Connect(); err != nil {
 		l.Kill()
 		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
