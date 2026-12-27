@@ -789,6 +789,14 @@ Then reconnect your client. (Re-running `install.sh` does this correctly for you
 
 ---
 
+## Sister project
+
+[**Onion Researcher MCP**](https://github.com/zoharbabin/onion-researcher-mcp) ([website](https://zoharbabin.com/onion-researcher-mcp/)) lets your AI assistant search, read, check and watch public `.onion` pages. It is a separate server that runs only in Docker and reaches the network only through Tor. web-researcher-mcp stays on the regular web.
+
+It is a pre-release with no outside security review yet. To check an onion claim with both, follow [check claims outside the container](https://github.com/zoharbabin/onion-researcher-mcp/blob/main/docs/outside-verification.md).
+
+---
+
 ## Contributing
 
 Contributions are welcome. Please see [CONTRIBUTING.md](CONTRIBUTING.md) for code style guidelines, development workflow, and how to submit pull requests.
