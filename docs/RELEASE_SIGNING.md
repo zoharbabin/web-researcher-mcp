@@ -99,20 +99,20 @@ Signing unlocks the OS package managers — some validate/prefer signed binaries
 
 | Channel | `.goreleaser.yml` block | Target | Secret / gate | Notes |
 |---------|-------------------------|--------|---------------|-------|
-| Homebrew Cask | `homebrew_casks` | `zoharbabin/homebrew-tap` (`Casks/`) | `HOMEBREW_TAP_GITHUB_TOKEN` (shared with the formula) | Ships the **notarized** darwin binary; `brew install --cask zoharbabin/tap/web-researcher-mcp`. `skip_upload: auto` skips prereleases. |
-| Scoop | `scoops` | `zoharbabin/scoop-bucket` (`bucket/`) | `SCOOP_BUCKET_GITHUB_TOKEN` (gates `skip_upload`) | `scoop bucket add zoharbabin …; scoop install web-researcher-mcp`. |
-| WinGet | `winget` | fork `zoharbabin/winget-pkgs` (manual PR to `microsoft/winget-pkgs`) | `WINGET_PKGS_GITHUB_TOKEN` (gates `skip_upload`) | Pushes the manifest to a branch on the fork; the maintainer opens the upstream PR manually (a fork-scoped fine-grained PAT cannot open a PR against `microsoft/winget-pkgs`, and the first submission needs manual Microsoft review anyway). Validation is smooth because the `.exe` is Azure-Trusted-Signing-signed. |
+| Homebrew Cask | `homebrew_casks` | `zoharbabin/homebrew-tap` (`Casks/`) | Release app token | Ships the **notarized** darwin binary; `brew install --cask zoharbabin/tap/web-researcher-mcp`. `skip_upload: auto` skips prereleases. |
+| Scoop | `scoops` | `zoharbabin/scoop-bucket` (`bucket/`) | Release app token | `scoop bucket add zoharbabin …; scoop install web-researcher-mcp`. |
+| WinGet | `winget` | fork `zoharbabin/winget-pkgs` (manual PR to `microsoft/winget-pkgs`) | Release app token | Pushes the manifest to a branch on the fork; the maintainer opens the upstream PR manually (the release app is not installed on `microsoft/winget-pkgs`, and the first submission needs manual Microsoft review anyway). Validation is smooth because the `.exe` is Azure-Trusted-Signing-signed. |
 | Chocolatey | `chocolateys` | chocolatey.org (`push.chocolatey.org`) | `CHOCOLATEY_API_KEY` (workflow installs `choco` + un-`--skip`s the pipe only when set) | `choco install web-researcher-mcp`. The Linux runner gets `choco` via `mono`. |
 
-**Tokens are configured** — `CHOCOLATEY_API_KEY` (account API key), `WINGET_PKGS_GITHUB_TOKEN`, and `SCOOP_BUCKET_GITHUB_TOKEN` are set as GitHub Actions secrets, so the next `v*` tag publishes to all four channels. To rotate or recreate a GitHub PAT (Chocolatey uses an account API key, not a PAT):
+**Credentials.** Chocolatey uses an account API key (`CHOCOLATEY_API_KEY`). Homebrew, Scoop and WinGet use a GitHub App, so there is no PAT to expire. Each release run gets a one-hour token limited to the three repos. To recreate the app:
 
-- **WinGet** — fine-grained PAT with **Contents: read/write + Pull requests: read/write** on `zoharbabin/winget-pkgs`. `gh secret set WINGET_PKGS_GITHUB_TOKEN`.
-- **Scoop** — fine-grained PAT with **Contents: read/write** on `zoharbabin/scoop-bucket`. `gh secret set SCOOP_BUCKET_GITHUB_TOKEN`.
-
-PATs cannot be minted by `gh`/the API (browser-only by design): GitHub → Settings → Developer settings → Fine-grained tokens.
+1. [Register a GitHub App](https://github.com/settings/apps/new): webhook off, repository permission **Contents: read and write**.
+2. Install it on `homebrew-tap`, `scoop-bucket` and `winget-pkgs` only.
+3. `gh variable set RELEASE_APP_CLIENT_ID --body <client id>`
+4. Generate a private key, then `gh secret set RELEASE_APP_PRIVATE_KEY < key.pem` and delete the file.
 
 > **Chocolatey:** moderation cleared for v1.49.0 (`PackageStatus: Approved`) — all four channels (WinGet, Scoop, Chocolatey, Homebrew Cask) are live. README.md documents `choco install web-researcher-mcp`.
 
 ## Local secret convention (maintainer)
 
-Secret **names** are registered in `~/.zshenv` (`_SECRETS`); **values** live in the macOS Keychain (`_keychain_set <NAME>`). The `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_CLIENT_SECRET`, the `MACOS_*`, and the package-publishing trio (`CHOCOLATEY_API_KEY`, `WINGET_PKGS_GITHUB_TOKEN`, `SCOOP_BUCKET_GITHUB_TOKEN`) all follow that pattern.
+Secret **names** are registered in `~/.zshenv` (`_SECRETS`); **values** live in the macOS Keychain (`_keychain_set <NAME>`). The `AZURE_CLIENT_ID` / `AZURE_TENANT_ID` / `AZURE_CLIENT_SECRET`, the `MACOS_*`, and `CHOCOLATEY_API_KEY` follow that pattern.

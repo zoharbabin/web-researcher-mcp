@@ -179,6 +179,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Short-lived token for the Homebrew, Scoop and WinGet fork repos. Minted
+      # before anything is published, so a broken app setup fails early.
+      - name: Create package repo token
+        id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: zoharbabin
+          repositories: homebrew-tap,scoop-bucket,winget-pkgs
+          permission-contents: write
+
       - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
         with:
@@ -236,12 +248,9 @@ jobs:
           args: release --clean ${{ steps.choco.outputs.skip_choco && format('--skip={0}', steps.choco.outputs.skip_choco) || '' }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_GITHUB_TOKEN: ${{ secrets.HOMEBREW_TAP_GITHUB_TOKEN }}
-          # Windows package managers (gated in .goreleaser.yml via skip_upload —
-          # an unset token makes the template emit "true", so GoReleaser builds the
-          # manifest but skips the push, zero regression until the PAT is added).
-          SCOOP_BUCKET_GITHUB_TOKEN: ${{ secrets.SCOOP_BUCKET_GITHUB_TOKEN }}
-          WINGET_PKGS_GITHUB_TOKEN: ${{ secrets.WINGET_PKGS_GITHUB_TOKEN }}
+          HOMEBREW_TAP_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          SCOOP_BUCKET_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+          WINGET_PKGS_GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
           # Chocolatey push API key (the chocolatey pipe is --skip'd above when unset).
           CHOCOLATEY_API_KEY: ${{ secrets.CHOCOLATEY_API_KEY }}
           # macOS Developer ID signing + notarization (see .goreleaser.yml

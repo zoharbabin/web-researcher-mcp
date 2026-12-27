@@ -159,9 +159,8 @@ git push origin v1.38.0
 |------|------|---------|
 | `GITHUB_TOKEN` | Auto | Release assets, Docker GHCR, PR creation |
 | `DOCKERHUB_USERNAME` / `DOCKERHUB_TOKEN` | Secret | Docker Hub push |
-| `HOMEBREW_TAP_GITHUB_TOKEN` | Secret | Homebrew tap PR |
-| `SCOOP_BUCKET_GITHUB_TOKEN` | Secret | Scoop bucket PR |
-| `WINGET_PKGS_GITHUB_TOKEN` | Secret | WinGet PR |
+| `RELEASE_APP_CLIENT_ID` | Var | GitHub App that publishes to the Homebrew, Scoop and WinGet fork repos |
+| `RELEASE_APP_PRIVATE_KEY` | Secret | Private key of that app |
 | `CHOCOLATEY_API_KEY` | Secret | Chocolatey push (optional — degrades gracefully) |
 | `MACOS_SIGN_P12` / `MACOS_SIGN_PASSWORD` | Secret | macOS Developer ID signing |
 | `MACOS_NOTARY_ISSUER_ID` / `MACOS_NOTARY_KEY_ID` / `MACOS_NOTARY_KEY` | Secret | Notarization |

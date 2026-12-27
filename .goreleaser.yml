@@ -264,13 +264,11 @@ scoops:
 # zoharbabin/winget-pkgs fork. The maintainer then opens the PR to
 # microsoft/winget-pkgs manually for Microsoft's review (smooth because our .exe
 # is Azure Trusted Signing-signed with a Microsoft-issued cert). Auto-PR is
-# intentionally DISABLED: a fine-grained PAT scoped to the fork can push the
-# branch but cannot open a PR against microsoft/winget-pkgs (the upstream returns
-# "403 Resource not accessible by personal access token"), and Microsoft's first
-# submission requires a manual review regardless — so an auto-PR attempt only
-# fails the release for a step that must be manual anyway. Gated on
-# WINGET_PKGS_GITHUB_TOKEN via skip_upload. Install (once accepted upstream):
-# `winget install zoharbabin.web-researcher-mcp`.
+# intentionally DISABLED: the release app's token can push the branch to the fork
+# but cannot open a PR against microsoft/winget-pkgs (the app is not installed
+# there), and Microsoft's first submission requires a manual review regardless.
+# Gated on WINGET_PKGS_GITHUB_TOKEN via skip_upload. Install (once accepted
+# upstream): `winget install zoharbabin.web-researcher-mcp`.
 winget:
   - name: web-researcher-mcp
     publisher: zoharbabin
