@@ -2,7 +2,6 @@
   lib,
   buildGoModule,
   fetchFromGitHub,
-  installShellFiles,
   nix-update-script,
   go_1_27,
 }:
@@ -22,7 +21,7 @@
     hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
   };
 
-  # CGO_ENABLED=0 — pure Go, no C deps. No test network access needed.
+  # Pure Go, no C dependencies.
   env.CGO_ENABLED = 0;
 
   # vendor hash: run `nix build` with lib.fakeHash first, then paste the real
@@ -30,31 +29,22 @@
   # web-researcher-mcp --rev v<VERSION> then compute vendorHash separately.
   vendorHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
+  # A developer tool that only generates the Python client.
+  excludedPackages = [ "cmd/gen-python-client" ];
+
   ldflags = [
     "-s"
     "-w"
     "-X main.version=${finalAttrs.version}"
   ];
 
-  # go-rod launches a headless browser in tests; skip those — they require
-  # network access and a display, neither of which is available in the sandbox.
-  # The non-browser tests (unit + integration) all pass without network.
+  # The sandbox has no network and no browser. -short skips the tests that
+  # download files. -skip leaves out the browser tests and one DNS test.
   checkFlags = [
+    "-short"
     "-skip"
-    "TestBrowserScrape|TestHeadless|TestRod"
+    "TestBrowserScrape|TestHeadless|TestRod|TestBrowserNoSandbox|TestLinkVerifier_FailureCauses"
   ];
-
-  nativeBuildInputs = [ installShellFiles ];
-
-  postInstall = ''
-    # Lens JSON files enable site-restricted search across 20+ domain categories.
-    # The binary looks for them at $out/share/web-researcher-mcp/lenses/ when the
-    # WEB_RESEARCHER_MCP_LENSES_DIR env var is unset, so we install them there.
-    if [ -d lenses ]; then
-      install -dm755 "$out/share/web-researcher-mcp/lenses"
-      install -Dm644 lenses/*.json "$out/share/web-researcher-mcp/lenses/"
-    fi
-  '';
 
   passthru.updateScript = nix-update-script { };
 
