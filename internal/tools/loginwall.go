@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"errors"
 	"net/url"
 	"regexp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/cookievault"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 )
 
 // loginWallMaxWords is the most words a page may have and still count as a
@@ -97,6 +99,35 @@ func loginHintForKind(deps Dependencies, authKind, rawURL string) string {
 		return "The saved login for " + site + " looks expired or was rejected. Call site_login with replace=true and the site's login URL to sign in again, then retry. When it is still rejected, add use_login_window=true."
 	}
 	return "This page needs a login and none is saved for " + site + ". Call site_login with " + site + "'s login URL, then retry. The default reads your signed-in Chrome, Edge or Brave and suits Facebook, X, Instagram, YouTube and most untested sites. For LinkedIn, or when a site still asks for a login after the default, call site_login again with use_login_window=true and replace=true."
+}
+
+// errorHintFor returns the next step for a failed scrape that site_login may
+// fix, a block or a login wall, or "" when site_login is not available.
+func errorHintFor(deps Dependencies, authKind, rawURL string, err error) string {
+	var se *scraper.ScrapeError
+	if errors.As(err, &se) && se.Kind == scraper.ErrBlocked {
+		return blockedHintForKind(deps, authKind, rawURL)
+	}
+	return loginHintForKind(deps, authKind, rawURL)
+}
+
+// blockedHintForKind returns the next step for a page that bot detection
+// refused. A sign-in carries the user's own session, which some sites let
+// through, so it is offered as "may", never as a fix.
+func blockedHintForKind(deps Dependencies, authKind, rawURL string) string {
+	site := savedLoginSite(rawURL)
+	// No login can be saved for an address without a registrable domain.
+	if !siteLoginAvailable(deps) || site == rawURL {
+		return ""
+	}
+	if authKind != "" {
+		return "It was blocked even with the saved sign-in. " + loginHintForKind(deps, authKind, rawURL) + " If it is still blocked, use another source."
+	}
+	ask := "Signing in may get past the block. If the user can open this page in their own browser, ask them, then call site_login with " + site + "'s address and retry. "
+	if loginWindowOnly(deps) {
+		return ask + loginWindowOpens + loginWindowBlocked
+	}
+	return ask + "The default reads their signed-in Chrome, Edge or Brave. Do not use use_login_window unless the default fails: login windows are often blocked too."
 }
 
 // paywallHintForKind returns the next step for an agent that got the free

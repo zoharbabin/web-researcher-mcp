@@ -613,7 +613,13 @@ func needsDocFallback(r *ScrapeResult, err error) bool {
 	if r.scannedPages > 0 {
 		return false
 	}
-	return strings.TrimSpace(r.Content) == "" || content.LooksLikeBotWall(r.Content)
+	return strings.TrimSpace(r.Content) == "" || r.walled()
+}
+
+// walled reports whether r is a bot wall or a challenge page instead of the
+// page asked for.
+func (r *ScrapeResult) walled() bool {
+	return content.LooksLikeBotWall(r.Content) || content.IsChallengePage(r.Title, r.Content)
 }
 
 // docFallbackResult turns a still-empty result of the document-route fallback
@@ -623,7 +629,7 @@ func docFallbackResult(url string, r *ScrapeResult, err error) (*ScrapeResult, e
 	if err != nil || r == nil || r.scannedPages > 0 {
 		return r, err
 	}
-	if content.LooksLikeBotWall(r.Content) {
+	if r.walled() {
 		return nil, blockedError(url, r.Tier, nil, "document URL returned a bot-wall page and every tier failed")
 	}
 	if strings.TrimSpace(r.Content) == "" {
@@ -671,7 +677,7 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 		}
 		result, err := p.scrapeBrowser(ctx, url, maxLength, raw)
 		release()
-		if err == nil && result != nil && len(result.Content) > 100 && !content.LooksLikeBotWall(result.Content) {
+		if err == nil && result != nil && len(result.Content) > 100 && !result.walled() {
 			return stampTier(result, "browser"), nil
 		}
 	}
@@ -751,7 +757,7 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 		// is returned with a 200 and short placeholder text. Do NOT accept it as
 		// content — record it as a blocked outcome so the composite error is
 		// ErrBlocked, not a misleading low-quality success.
-		if err == nil && result != nil && content.LooksLikeBotWall(result.Content) {
+		if err == nil && result != nil && result.walled() {
 			outcomes = append(outcomes, tierOutcome{tier.name, nil, blockedError(url, tier.name, nil, "bot/JS-wall interstitial")})
 			continue
 		}
@@ -829,7 +835,7 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 			return stamped, nil
 		}
 		outcomes = append(outcomes, tierOutcome{tier.name, result, err})
-		if result != nil && len(result.Content) > 0 && !content.LooksLikeBotWall(result.Content) {
+		if result != nil && len(result.Content) > 0 && !result.walled() {
 			best = betterResult(best, stampTier(result, tier.name))
 		}
 	}
@@ -948,7 +954,7 @@ func (p *Pipeline) followIframeCandidates(ctx context.Context, shell *ScrapeResu
 		}
 		tried++
 		inner, ierr := p.tieredFallback(ctx, candidate, maxLength, depth+1, raw)
-		if ierr != nil || inner == nil || content.LooksLikeBotWall(inner.Content) {
+		if ierr != nil || inner == nil || inner.walled() {
 			continue
 		}
 		best = betterResult(best, inner)

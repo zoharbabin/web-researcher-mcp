@@ -89,6 +89,13 @@ func LooksLikeBotWall(text string) bool {
 	return shortContains(text, botWallMarkers, softGateMarkers)
 }
 
+// IsChallengePage reports Cloudflare's challenge page by its title and text.
+// It catches one that carries the site's own menus, or whose title a reader
+// returns apart from the content, which LooksLikeBotWall misses.
+func IsChallengePage(title, text string) bool {
+	return strings.TrimSpace(title) == "Just a moment..." && strings.Contains(strings.ToLower(text), "security verification")
+}
+
 // LooksLikeAccessBlock reports whether the text of a page a person is looking at
 // is a bot-block page. It leaves out login and signup gates, so an ordinary
 // sign-in page is never taken for a block.

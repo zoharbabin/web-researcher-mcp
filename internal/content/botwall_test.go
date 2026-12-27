@@ -198,3 +198,14 @@ func TestLooksLikeAccessBlock(t *testing.T) {
 		t.Error("a short login gate must still be a bot wall for scrapes")
 	}
 }
+
+func TestIsChallengePage(t *testing.T) {
+	t.Parallel()
+	menu := strings.Repeat("* [Find jobs](https://example.com/jobs)\n", 100)
+	if !IsChallengePage("Just a moment...", menu+"Your browser settings have blocked the security verification process.") {
+		t.Error("a long challenge page must be recognised")
+	}
+	if IsChallengePage("Just a moment...", "A short film about patience.") || IsChallengePage("Account help", "How security verification works.") {
+		t.Error("the title and the text are both needed")
+	}
+}
