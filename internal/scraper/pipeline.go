@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -1394,8 +1395,7 @@ func timeoutStat(path string) (any, error) {
 	}
 	ch := make(chan result, 1)
 	go func() {
-		// #nosec G111 -- path is from a fixed internal allowlist of chromium binary locations, not user input
-		_, err := http.Dir("/").Open(path)
+		_, err := os.Stat(path)
 		ch <- result{err}
 	}()
 	select {

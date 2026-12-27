@@ -320,14 +320,21 @@ func (s *Store) install(ctx context.Context, version, url string) error {
 	return nil
 }
 
+// sandboxConfigured is how setup.exe reports success here (Chromium's
+// CONFIGURE_APP_CONTAINER_SANDBOX_SUCCESS).
+const sandboxConfigured = 78
+
 // allowSandbox grants Windows app containers read access to the unpacked files,
 // which Chrome's sandbox needs and an installer would have set.
 func allowSandbox(ctx context.Context, dir string) {
 	setup := filepath.Join(dir, "setup.exe")
 	cmd := exec.CommandContext(ctx, setup, "--configure-browser-in-directory="+dir) // #nosec G204 -- path inside our own download
-	if out, err := cmd.CombinedOutput(); err != nil {
-		slog.Warn("could not prepare the downloaded browser for its sandbox", "error", err, "output", string(out))
+	out, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if err == nil || errors.As(err, &exit) && exit.ExitCode() == sandboxConfigured {
+		return
 	}
+	slog.Warn("could not prepare the downloaded browser for its sandbox", "error", err, "output", string(out))
 }
 
 // fetch saves url to file and checks its size and, when Google sends one, hash.

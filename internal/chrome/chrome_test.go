@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/launcher/flags"
@@ -108,6 +109,28 @@ func TestProbeSandboxFallback(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatalf("the sandbox was dropped on %s", runtime.GOOS)
+	}
+}
+
+// A first start that hangs, for example on a cold disk, gets a second try.
+func TestProbeRetriesASlowStart(t *testing.T) {
+	bin := installedOrSkip(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	old := probeTimeout
+	probeTimeout = 10 * time.Second
+	t.Cleanup(func() { probeTimeout = old })
+
+	dir := t.TempDir()
+	marker := filepath.Join(dir, "started")
+	wrapper := filepath.Join(dir, "chrome-slow-first-start")
+	script := "#!/bin/sh\n[ -e '" + marker + "' ] || { : > '" + marker + "'; exec sleep 60; }\nexec '" + bin + "' \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { // #nosec G306 -- test script must run
+		t.Fatal(err)
+	}
+	if _, err := Probe(context.Background(), wrapper, os.Getenv("CI") != "" && runtime.GOOS == "linux"); err != nil {
+		t.Fatal(err)
 	}
 }
 

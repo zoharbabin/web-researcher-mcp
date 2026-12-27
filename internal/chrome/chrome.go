@@ -28,8 +28,9 @@ var ErrNoBrowser = errors.New("chrome: no browser found")
 // a failure it caused should not be remembered.
 var ErrDownloading = errors.New("chrome: a copy of Chrome is downloading, try again in a minute")
 
-// probeTimeout bounds one start-and-render check.
-const probeTimeout = 20 * time.Second
+// probeTimeout bounds one start-and-render check. A variable so tests can
+// shorten it.
+var probeTimeout = 20 * time.Second
 
 // Engine is a browser binary and how to run it here.
 type Engine struct {
@@ -171,6 +172,11 @@ func Probe(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
 		return Engine{}, f.err
 	}
 	e, err := render(ctx, bin, off)
+	// A slow start is often a one-off (a cold disk, a busy machine), so it gets
+	// a second try.
+	if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+		e, err = render(ctx, bin, off)
+	}
 	// A slow start says nothing about the sandbox, so a timeout never drops it.
 	if err != nil && !off && runtime.GOOS == "linux" && !errors.Is(err, context.DeadlineExceeded) {
 		sandboxErr := err
