@@ -13,6 +13,7 @@ const BotWallMaxBytes = 2048
 // interstitial rather than the page itself. Covers Cloudflare, CAPTCHA shells, and
 // Anubis/PoW proof-of-work gates (github.com/TecharoHQ/anubis) which return HTTP 200.
 var botWallMarkers = []string{
+	"blocked by network security", // Reddit block page, returned as content by the Jina reader
 	"checking your browser",
 	"enable javascript and cookies to continue",
 	"verify you are human",

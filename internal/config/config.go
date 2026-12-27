@@ -65,7 +65,7 @@ type Config struct {
 	AllowPrivateIPs               bool
 	AllowedDomains                []string
 	ChromePath                    string
-	ChromeNoSandbox               bool // CHROME_NO_SANDBOX: run saved-login browsers without Chrome's sandbox (containers)
+	ChromeNoSandbox               bool // CHROME_NO_SANDBOX: run every browser without Chrome's sandbox (containers)
 	JinaDisabled                  bool
 	BrowserIdleTimeout            time.Duration
 	ScrapeTotalTimeout            time.Duration // SCRAPE_TOTAL_TIMEOUT: overall deadline for one scrape call (#853)

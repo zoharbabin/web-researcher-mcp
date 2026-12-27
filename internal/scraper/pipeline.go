@@ -7,13 +7,12 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"os/exec"
 	"strings"
 	"time"
 
-	"github.com/go-rod/rod/lib/proto"
 	"github.com/go-rod/stealth"
 	"github.com/zoharbabin/web-researcher-mcp/internal/auth"
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
 	"golang.org/x/net/idna"
 )
@@ -42,7 +41,7 @@ type PipelineConfig struct {
 	AllowPrivateIPs         bool
 	AllowedDomains          []string
 	ChromePath              string
-	ChromeNoSandbox         bool // saved-login browsers run without Chrome's sandbox (CHROME_NO_SANDBOX)
+	ChromeNoSandbox         bool // every browser runs without Chrome's sandbox (CHROME_NO_SANDBOX)
 	// BrowserIdleTimeout closes the browser pool's Chromium process after this
 	// long with no scrapeBrowser/ExtractLinks call (#460), bounding how long a
 	// single browser-tier scrape pins a Chromium process (and its Dock icon on
@@ -1172,7 +1171,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	bp := getBrowserPool(p.config.ChromePath, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
+	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
 	browser := bp.acquire()
 	defer bp.release()
 	if browser == nil {
@@ -1185,14 +1184,6 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	}
 	defer page.Close()
 	page = page.Context(ctx)
-
-	const stealthUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
-		"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	_ = page.SetUserAgent(&proto.NetworkSetUserAgentOverride{
-		UserAgent:      stealthUA,
-		AcceptLanguage: "en-US,en;q=0.9",
-		Platform:       "MacIntel",
-	})
 
 	if err := page.Navigate(rawURL); err != nil {
 		return nil
@@ -1371,28 +1362,8 @@ func isSPADomain(rawURL string) bool {
 }
 
 func chromeAvailable() bool {
-	paths := []string{
-		"/usr/bin/chromium",
-		"/usr/bin/chromium-browser",
-		"/usr/bin/google-chrome",
-		"/usr/bin/google-chrome-stable",
-		"/opt/homebrew/bin/chromium",
-		"/usr/local/bin/chromium",
-		"/snap/bin/chromium",
-		"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-	}
-	for _, path := range paths {
-		if fileExists(path) {
-			return true
-		}
-	}
-	if _, err := exec.LookPath("chromium"); err == nil {
-		return true
-	}
-	if _, err := exec.LookPath("google-chrome"); err == nil {
-		return true
-	}
-	return false
+	bin := chrome.Installed()
+	return bin != "" && fileExists(bin)
 }
 
 func fileExists(path string) bool {

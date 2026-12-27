@@ -48,7 +48,7 @@ func TestBrowserPoolCloseIdempotent(t *testing.T) {
 	skipIfNoChrome(t)
 	resetPool(t)
 
-	bp := getBrowserPool("", 1, 0)
+	bp := getBrowserPool("", false, 1, 0)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -66,7 +66,7 @@ func TestBrowserPoolCleanupRemovesUserDataDir(t *testing.T) {
 	skipIfNoChrome(t)
 	resetPool(t)
 
-	bp := getBrowserPool("", 1, 0)
+	bp := getBrowserPool("", false, 1, 0)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -94,7 +94,7 @@ func TestBrowserPoolIdleTimeoutCloses(t *testing.T) {
 	resetPool(t)
 
 	const idleTimeout = 150 * time.Millisecond
-	bp := getBrowserPool("", 1, idleTimeout)
+	bp := getBrowserPool("", false, 1, idleTimeout)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -128,7 +128,7 @@ func TestBrowserPoolIdleTimeoutResetsOnUse(t *testing.T) {
 	// delay, which would make the test intermittently fail even when the
 	// implementation is correct.
 	const idleTimeout = 1 * time.Second
-	bp := getBrowserPool("", 1, idleTimeout)
+	bp := getBrowserPool("", false, 1, idleTimeout)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -137,7 +137,7 @@ func TestBrowserPoolIdleTimeoutResetsOnUse(t *testing.T) {
 	// idle timeout itself would allow if it were not being reset.
 	for i := 0; i < 4; i++ {
 		time.Sleep(idleTimeout / 5)
-		bp2 := getBrowserPool("", 1, idleTimeout)
+		bp2 := getBrowserPool("", false, 1, idleTimeout)
 		bp2.mu.Lock()
 		alive := bp2.browser != nil
 		bp2.mu.Unlock()
@@ -158,7 +158,7 @@ func TestBrowserPoolIdleTimeoutDoesNotFireDuringActiveUse(t *testing.T) {
 	resetPool(t)
 
 	const idleTimeout = 50 * time.Millisecond
-	bp := getBrowserPool("", 1, idleTimeout)
+	bp := getBrowserPool("", false, 1, idleTimeout)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -204,7 +204,7 @@ func TestBrowserPoolIdleTimeoutZeroDisabled(t *testing.T) {
 	skipIfNoChrome(t)
 	resetPool(t)
 
-	bp := getBrowserPool("", 1, 0)
+	bp := getBrowserPool("", false, 1, 0)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -307,7 +307,7 @@ func TestScrapeBrowserRecoversFromCrash(t *testing.T) {
 	defer ts.Close()
 
 	// Prime the pool with a live browser.
-	bp := getBrowserPool("", 1, 0)
+	bp := getBrowserPool("", false, 1, 0)
 	if bp.browser == nil {
 		t.Fatalf("browser pool failed to launch: %v", bp.initErr)
 	}
@@ -365,7 +365,7 @@ func TestScrapeBrowserRecoversFromCrash(t *testing.T) {
 
 	// The relaunch must have produced a genuinely new, live browser/launcher
 	// (issue #464's fix relaunches rather than reusing dead state).
-	newBP := getBrowserPool("", 1, 0)
+	newBP := getBrowserPool("", false, 1, 0)
 	if newBP.launcher == nil || newBP.launcher.PID() == pid {
 		t.Errorf("expected a new launcher PID after recovery, still have old PID %d", pid)
 	}

@@ -129,17 +129,25 @@ func TestRodDriverPageTextEmptyShell(t *testing.T) {
 // TestRodDriverBrowserBin: an explicit path wins, else the installed browser,
 // else "" (rod then downloads its own Chromium).
 func TestRodDriverBrowserBin(t *testing.T) {
-	orig := lookPath
-	t.Cleanup(func() { lookPath = orig })
+	orig := candidates
+	t.Cleanup(func() { candidates = orig })
+	installed := func(found ...string) func(string) []string {
+		return func(path string) []string {
+			if path != "" {
+				return []string{path}
+			}
+			return found
+		}
+	}
 
-	lookPath = func() (string, bool) { return "/installed/chrome", true }
+	candidates = installed("/installed/chrome")
 	if got := (&RodDriver{chromePath: "/explicit/chromium"}).BrowserBin(); got != "/explicit/chromium" {
 		t.Fatalf("explicit path = %q", got)
 	}
 	if got := NewRodDriver("").BrowserBin(); got != "/installed/chrome" {
 		t.Fatalf("installed browser = %q", got)
 	}
-	lookPath = func() (string, bool) { return "", false }
+	candidates = installed()
 	if got := NewRodDriver("").BrowserBin(); got != "" {
 		t.Fatalf("no browser = %q", got)
 	}

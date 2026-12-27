@@ -37,6 +37,7 @@ cmd/gen-python-client/           # Emits Go tool schemas as JSON → piped throu
 internal/
 ├── tools/        # One file per tool, typed input structs, registered in registry.go; large-payload resource_link store (artifacts.go: research://artifact/{id})
 ├── search/       # Provider interface + adapters + Router (multi-provider fallback); structured-domain/synthesis/awesome-list/local/context capability interfaces; DOI enrichment: open-access (Unpaywall) + retraction status (Crossref Retraction Watch); custom/validated lenses
+├── chrome/       # Which browser renders pages and how it can run here (sandbox, real user agent); shared by scraper + cookievault
 ├── scraper/      # 5-tier pipeline by default (markdown → stealth → jina → HTML → browser/go-rod), optional paid Exa tier when EXA_API_KEY is set; SSRF-safe client; link verifier (liveness + Wayback archive)
 ├── documents/    # PDF, DOCX, PPTX extraction
 ├── cache/        # Cache interface + hybrid impl (memory L1 + optional Redis L2 + AES-encrypted disk L3)
