@@ -10,6 +10,7 @@ import (
 
 	"github.com/go-rod/rod/lib/launcher"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
 )
 
@@ -127,12 +128,12 @@ func TestRodDriverPageTextEmptyShell(t *testing.T) {
 }
 
 // TestRodDriverBrowserBin: an explicit path wins, else the installed browser,
-// else "" (rod then downloads its own Chromium).
+// else "".
 func TestRodDriverBrowserBin(t *testing.T) {
 	orig := candidates
 	t.Cleanup(func() { candidates = orig })
-	installed := func(found ...string) func(string) []string {
-		return func(path string) []string {
+	installed := func(found ...string) func(string, *chrome.Store) []string {
+		return func(path string, _ *chrome.Store) []string {
 			if path != "" {
 				return []string{path}
 			}

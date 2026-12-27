@@ -33,19 +33,29 @@ const (
 var candidates = chrome.Candidates
 
 // ResolveBrowser returns the explicit chromePath, else the browser installed on
-// the machine (Chrome first), else "" (go-rod then downloads Chromium). Login
+// the machine (Chrome first), else the store's downloaded copy, else "". Login
 // and profile scrape both use it, so a profile is always opened by the binary
 // that created it (see issue #775).
-func ResolveBrowser(chromePath string) string {
-	if c := candidates(chromePath); len(c) > 0 {
-		return c[0]
+func ResolveBrowser(chromePath string, store *chrome.Store) string {
+	c := candidates(chromePath, store)
+	if len(c) == 0 {
+		return ""
 	}
-	return ""
+	// With a downloaded copy to fall back on, skip an installed browser that
+	// does not start.
+	if len(c) > 1 {
+		for _, bin := range c {
+			if _, err := chrome.Probe(context.Background(), bin, false); err == nil {
+				return bin
+			}
+		}
+	}
+	return c[0]
 }
 
 // BrowserLaunch describes one browser started on a tool-owned profile dir.
 type BrowserLaunch struct {
-	Bin      string // browser binary; "" lets go-rod pick one
+	Bin      string // browser binary
 	Dir      string // profile (user data) dir; never deleted here
 	Headless bool
 	// NoSandbox turns Chrome's sandbox off (CHROME_NO_SANDBOX). LaunchBrowser
@@ -105,11 +115,13 @@ type ProfileBrowser struct {
 // retried once, after clearing stale singleton locks, because a browser that was
 // killed earlier can leave them behind. Always call Shutdown.
 func LaunchBrowser(o BrowserLaunch) (*ProfileBrowser, error) {
-	if o.Bin != "" {
-		// On a failed probe the launch below reports its own error.
-		if e, err := chrome.Probe(context.Background(), o.Bin, o.NoSandbox); err == nil {
-			o.engine = e
-		}
+	// Never let go-rod fetch its own, outdated, Chromium.
+	if o.Bin == "" {
+		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, chrome.ErrNoBrowser)
+	}
+	// On a failed probe the launch below reports its own error.
+	if e, err := chrome.Probe(context.Background(), o.Bin, o.NoSandbox); err == nil {
+		o.engine = e
 	}
 	b, err := launchOnce(o)
 	if err == nil {

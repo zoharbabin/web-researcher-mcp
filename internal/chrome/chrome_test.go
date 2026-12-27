@@ -23,7 +23,7 @@ func installedOrSkip(t *testing.T) string {
 
 func TestCandidatesExplicitPathWins(t *testing.T) {
 	t.Parallel()
-	got := Candidates("/explicit/chromium")
+	got := Candidates("/explicit/chromium", nil)
 	if len(got) != 1 || got[0] != "/explicit/chromium" {
 		t.Fatalf("Candidates = %v, want only the explicit path", got)
 	}
@@ -56,14 +56,14 @@ func TestApplyIdentityOnlyHeadless(t *testing.T) {
 
 func TestProbeReportsTheRealBrowser(t *testing.T) {
 	bin := installedOrSkip(t)
-	noSandbox := os.Getenv("CI") != "" && runtime.GOOS == "linux"
-	e, err := Probe(context.Background(), bin, noSandbox)
+	e, err := Probe(context.Background(), bin, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(e.UserAgent, "Chrome/") || strings.Contains(e.UserAgent, "Headless") {
 		t.Errorf("UserAgent = %q", e.UserAgent)
 	}
+	t.Logf("sandbox=%v %s", !e.NoSandbox, e.UserAgent)
 	if runtime.GOOS != "linux" && e.NoSandbox {
 		t.Error("the sandbox must stay on")
 	}
@@ -108,5 +108,22 @@ func TestProbeSandboxFallback(t *testing.T) {
 	}
 	if err == nil {
 		t.Fatalf("the sandbox was dropped on %s", runtime.GOOS)
+	}
+}
+
+// CHROME_PATH may name a command on PATH.
+func TestProbeCommandName(t *testing.T) {
+	bin := installedOrSkip(t)
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script")
+	}
+	dir := t.TempDir()
+	script := "#!/bin/sh\nexec '" + bin + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "my-browser"), []byte(script), 0o700); err != nil { // #nosec G306 -- test script must run
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := Probe(context.Background(), "my-browser", os.Getenv("CI") != "" && runtime.GOOS == "linux"); err != nil {
+		t.Fatal(err)
 	}
 }

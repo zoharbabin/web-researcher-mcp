@@ -99,7 +99,7 @@ These run on every PR — except packaging-only ones, which can't cause the drif
               └──────► 🛡️ security
 🔍 changes ─► 🏗️ build   (parallel, independent of test)
 🧪 test ─► 🧬 fuzz
-🧹 lint ─► 🪟 windows-pipe
+🧹 lint ─► 🌐 browser
 🧪 test ─► 🚦 test-gate   (always runs)
 ```
 
@@ -117,7 +117,7 @@ These run on every PR — except packaging-only ones, which can't cause the drif
 | **🐳 docker-smoke** | Builds the Docker image and drives MCP over HTTP end-to-end |
 | **🏗️ build** | Cross-compile: linux and darwin on amd64 + arm64, windows on amd64 only |
 | **📦 validate-mcpb** | `make validate-mcpb`: validates `mcpb/manifest.json` against the mcpb schema and checks bundled assets |
-| **🪟 windows-pipe** | Runs on `windows-latest` after `lint`: the profile browser starts over DevTools pipes with no TCP debug port. Not a required check |
+| **🌐 browser** | Runs on `ubuntu-latest` and `windows-latest` after `lint`: the profile browser starts over DevTools pipes with no TCP debug port, the browser sandbox and reported identity are checked, and a real Chrome for Testing download renders a page. Not a required check |
 | **🚦 test-gate** | Runs `if: always()` after `test`. Reports under the name branch protection requires, so docs-only PRs pass |
 | **🛡️ security** | `govulncheck` + `gosec` — vulnerability and security scanning |
 | **🧬 fuzz** | `make test-fuzz FUZZTIME=20s` — native Go fuzz targets over untrusted-input parsers (`internal/documents`, `internal/content`, `internal/scraper` SSRF checks) |

@@ -66,6 +66,7 @@ type Config struct {
 	AllowedDomains                []string
 	ChromePath                    string
 	ChromeNoSandbox               bool // CHROME_NO_SANDBOX: run every browser without Chrome's sandbox (containers)
+	ChromeAutoDownload            bool // CHROME_AUTO_DOWNLOAD: fetch Chrome for Testing when no browser is installed
 	JinaDisabled                  bool
 	BrowserIdleTimeout            time.Duration
 	ScrapeTotalTimeout            time.Duration // SCRAPE_TOTAL_TIMEOUT: overall deadline for one scrape call (#853)
@@ -722,11 +723,12 @@ func Load() (*Config, error) {
 			Persist:        envBool("RATE_LIMIT_PERSIST", false),
 			MaxCallsPerDay: envInt("MAX_CALLS_PER_DAY", 0),
 		},
-		AllowPrivateIPs: envBool("ALLOW_PRIVATE_IPS", false),
-		AllowedDomains:  splitCSV(os.Getenv("ALLOWED_DOMAINS")),
-		ChromePath:      os.Getenv("CHROME_PATH"),
-		ChromeNoSandbox: envBool("CHROME_NO_SANDBOX", false),
-		JinaDisabled:    envBool("JINA_READER_DISABLED", false),
+		AllowPrivateIPs:    envBool("ALLOW_PRIVATE_IPS", false),
+		AllowedDomains:     splitCSV(os.Getenv("ALLOWED_DOMAINS")),
+		ChromePath:         os.Getenv("CHROME_PATH"),
+		ChromeNoSandbox:    envBool("CHROME_NO_SANDBOX", false),
+		ChromeAutoDownload: envBool("CHROME_AUTO_DOWNLOAD", true),
+		JinaDisabled:       envBool("JINA_READER_DISABLED", false),
 		// BrowserIdleTimeout closes the browser-tier Chromium process after this
 		// long with no scrapeBrowser/ExtractLinks call (#460) — without it, one
 		// browser-tier scrape pins a Chromium process (and its macOS Dock icon)

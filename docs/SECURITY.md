@@ -286,6 +286,8 @@ Raw HTML/Content
 
 **Browser sandbox:** the scraper's browser and the saved-login browsers run with Chrome's sandbox on (`internal/chrome`). It is off when `CHROME_NO_SANDBOX=true` (the official images, where the container is the boundary). On Linux it is also off, with a logged warning, where it cannot start (root, no unprivileged user namespaces, some AppArmor setups). On macOS and Windows it is never dropped on its own.
 
+**Downloaded browser:** only when no browser is installed and `CHROME_PATH` is unset, the server fetches Google's Chrome for Testing over HTTPS from Google's own host, checks its size and published hash, and unpacks it without writing outside its folder (`internal/chrome/store.go`). That build does not update itself and Google recommends it for testing only, so the server looks for a newer one daily while it is in use. An installed browser is preferred. `CHROME_AUTO_DOWNLOAD=false` turns the download off.
+
 **Browser downloads are blocked:** every Chromium the server starts (the scraper's browser pool and each saved-login profile browser) denies file downloads at launch, through CDP `Browser.setDownloadBehavior`. A scraped URL that serves a document or attachment never writes a file to the host. Tests: `TestScrapeBrowserNeverSavesDownloads`, `TestProfileBrowserNeverSavesDownloads`.
 
 ---

@@ -15,6 +15,7 @@ import (
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/cache"
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
 	"github.com/zoharbabin/web-researcher-mcp/internal/metrics"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
@@ -784,5 +785,24 @@ func TestScrapeErrorResponse_ProfileOffSite(t *testing.T) {
 	}
 	if strings.Contains(text, "Provide a valid public http(s) URL") {
 		t.Errorf("off-site message must not blame the URL: %s", text)
+	}
+}
+
+// A failure caused by a browser still downloading is retryable and must not be
+// remembered against the page.
+func TestBrowserDownloadingIsRetried(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	deps := setupTestDeps()
+	const url = "https://example.com/needs-a-browser"
+	se := &scraper.ScrapeError{Kind: scraper.ErrBrowser, Message: "no browser yet", Cause: chrome.ErrDownloading, URL: url}
+
+	writeNegCache(ctx, deps, url, se)
+	if negCacheLookup(ctx, deps, url) != nil {
+		t.Error("the failure was cached")
+	}
+	te := scrapeErrorToToolError(se)
+	if !te.Retryable || te.SuggestedAction != ActionRetryAfterDelay {
+		t.Errorf("tool error = %+v", te)
 	}
 }

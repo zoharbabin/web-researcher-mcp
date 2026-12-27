@@ -13,6 +13,7 @@ import (
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/auth"
 	"github.com/zoharbabin/web-researcher-mcp/internal/cache"
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/config"
 	"github.com/zoharbabin/web-researcher-mcp/internal/consent"
@@ -246,7 +247,7 @@ func main() {
 			if (cfg.Port == 0 || cfg.CookieCaptureInHTTP) && cfg.ChromePath != "disabled" {
 				allowPrivate := cfg.AllowPrivateIPs
 				cookieCapturer = cookievault.NewCapturer(
-					cookievault.NewRodDriver(cfg.ChromePath).WithNoSandbox(cfg.ChromeNoSandbox),
+					cookievault.NewRodDriver(cfg.ChromePath).WithNoSandbox(cfg.ChromeNoSandbox).WithStore(browserStore(cfg)),
 					func(ctx context.Context, host string) error { return scraper.ValidateHost(ctx, host, allowPrivate) },
 					cfg.MaxConcurrentCaptures, cfg.CookieCaptureTimeout).
 					WithProfiles(profileStore)
@@ -492,6 +493,7 @@ func main() {
 		AllowedDomains:          cfg.AllowedDomains,
 		ChromePath:              cfg.ChromePath,
 		ChromeNoSandbox:         cfg.ChromeNoSandbox,
+		BrowserStore:            browserStore(cfg),
 		BrowserIdleTimeout:      cfg.BrowserIdleTimeout, // auto-close idle Chromium process (#460)
 		ExaAPIKey:               cfg.Search.ExaAPIKey,   // enables the paid Exa /contents fallback tier
 		JinaAPIKey:              cfg.Search.JinaAPIKey,  // raises the keyless Jina Reader tier's rate limit
@@ -998,4 +1000,13 @@ func grantStdioConsent(ctx context.Context, cfg *config.Config, mgr consent.Mana
 	if cfg.Features.CookieVault && cfg.CookieVaultStdioConsent {
 		grant(consent.PurposeSessionCapture, "stdio_env_optin")
 	}
+}
+
+// browserStore returns the downloader for machines with no browser, or nil when
+// it is turned off or a browser is configured.
+func browserStore(cfg *config.Config) *chrome.Store {
+	if !cfg.ChromeAutoDownload || cfg.ChromePath != "" {
+		return nil
+	}
+	return chrome.NewStore()
 }

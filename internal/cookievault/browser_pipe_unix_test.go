@@ -14,7 +14,7 @@ import (
 // The profile browser must not open a DevTools TCP port: any local process could
 // read a signed-in profile's cookies through it (issue #775).
 func TestProfileBrowserOpensNoDebugPort(t *testing.T) {
-	bin := ResolveBrowser("")
+	bin := ResolveBrowser("", nil)
 	if bin == "" {
 		t.Skip("no browser installed")
 	}

@@ -2,6 +2,7 @@ package scraper
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/go-rod/rod/lib/launcher/flags"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 )
 
 // identityPage writes what the page, its worker and the request headers say
@@ -67,7 +70,7 @@ func TestBrowserReportsItsRealIdentity(t *testing.T) {
 func TestBrowserHonorsNoSandbox(t *testing.T) {
 	skipIfNoChrome(t)
 	resetPool(t)
-	bp := getBrowserPool("", true, 1, 0)
+	bp := getBrowserPool("", true, nil, 1, 0)
 	if bp.browser == nil {
 		t.Fatal(bp.initErr)
 	}
@@ -102,5 +105,27 @@ document.getElementById('m').innerHTML='<p>'+'A post only the browser can see. '
 	}
 	if res.Tier != "browser" || !strings.Contains(res.Content, "only the browser can see") {
 		t.Fatalf("tier %q, content %.200q", res.Tier, res.Content)
+	}
+}
+
+// With no browser yet, a page only a browser can read is "not ready", not
+// "blocked": the next try has one.
+func TestMissingBrowserIsNotABlock(t *testing.T) {
+	resetPool(t)
+	orig := chrome.Installed
+	t.Cleanup(func() { chrome.Installed = orig })
+	chrome.Installed = func() string { return "" }
+
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer page.Close()
+	// The zero Store has nowhere to download to, so nothing touches the network.
+	p := NewPipeline(PipelineConfig{AllowPrivateIPs: true, BrowserStore: &chrome.Store{}})
+	_, err := p.Scrape(context.Background(), page.URL, 20000)
+
+	var se *ScrapeError
+	if !errors.As(err, &se) || se.Kind != ErrBrowser || !errors.Is(err, chrome.ErrDownloading) {
+		t.Fatalf("err = %v", err)
 	}
 }

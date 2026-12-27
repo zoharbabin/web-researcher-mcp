@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/cache"
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
@@ -162,6 +164,10 @@ func scrapeErrorToToolError(se *scraper.ScrapeError) ToolError {
 	case scraper.ErrBrowser:
 		te.Retryable = false
 		te.SuggestedAction = ActionReportBug
+		if errors.Is(se, chrome.ErrDownloading) {
+			seconds := 60
+			te.Retryable, te.RetryAfterSeconds, te.SuggestedAction = true, &seconds, ActionRetryAfterDelay
+		}
 	case scraper.ErrContent:
 		te.Retryable = true
 		te.SuggestedAction = ActionReportBug

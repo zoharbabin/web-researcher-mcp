@@ -301,6 +301,7 @@ Deployment recommendations:
 - Mount cache directory as tmpfs or encrypted volume
 - Apply network policies limiting egress to search API endpoints + Chromium download endpoints (for auto-update if enabled)
 - Apply a `seccomp` profile — `RuntimeDefault` is already set in the example manifests (`deploy/k8s-local/03-app.yaml`, `docs/DEPLOYMENT.md`), matching the Kubernetes Pod Security Standards "Restricted" baseline
+- A binary install with no browser fetches Chrome for Testing from `googlechromelabs.github.io` and `storage.googleapis.com`; set `CHROME_AUTO_DOWNLOAD=false` to stop that
 - For environments where Chromium is not desired: set `CHROME_PATH=disabled` to skip browser-tier scraping entirely
 
 ---

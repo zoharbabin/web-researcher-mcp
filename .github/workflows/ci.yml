@@ -381,15 +381,18 @@ jobs:
       - name: Run fuzz targets (20s each)
         run: make test-fuzz FUZZTIME=20s
 
-  # 🪟 Windows DevTools pipe (#775) — the profile browser must start over the
-  # --remote-debugging-io-pipes handles and open no TCP debug port. This is the
-  # only place the Windows pipe launch runs against a real browser (the
-  # windows-latest image ships Chrome). Not a required check.
-  windows-pipe:
-    name: 🪟 Windows · DevTools Pipe
+  # Real-browser checks on the platforms the main test job does not cover: the
+  # login browser's DevTools pipe (Windows), the sandbox and identity rules, and
+  # a real Chrome for Testing download. Not a required check.
+  browser:
+    name: 🌐 Browser · ${{ matrix.os }}
     needs: [changes, lint]
     if: needs.changes.outputs.code == 'true'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
@@ -399,7 +402,13 @@ jobs:
           cache: true
 
       - name: Run profile-browser pipe tests
-        run: go test -count=1 -v -run 'TestProfileBrowser|TestPipeBrowser' ./internal/cookievault/
+        run: go test -count=1 -v -run "TestProfileBrowser|TestPipeBrowser" ./internal/cookievault/
+
+      - name: Run browser selection tests and a real download
+        run: go test -count=1 -v -tags=live ./internal/chrome/
+
+      - name: Run browser tier identity tests
+        run: go test -count=1 -v -run "TestBrowserReportsItsRealIdentity|TestBrowserHonorsNoSandbox|TestReaderBlockNotice" ./internal/scraper/
 
   # Gate job: always reports under the exact name required by branch protection.
   # When code=true the matrix job ran; when code=false it was skipped (docs PR).

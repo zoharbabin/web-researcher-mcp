@@ -288,7 +288,7 @@ Full specification: see `docs/ERROR_HANDLING.md`.
 
 ## Binary Output
 
-Single static binary with no runtime dependencies except an optional Chrome, Chromium or Edge for JS rendering. The published Docker image bundles Chromium with `CHROME_PATH` preset, so JavaScript rendering works out of the box with no download.
+Single static binary with no runtime dependencies except an optional Chrome, Chromium or Edge for JS rendering (with none installed, Chrome for Testing is downloaded; `CHROME_AUTO_DOWNLOAD`). The published Docker image bundles Chromium with `CHROME_PATH` preset, so JavaScript rendering works out of the box with no download.
 
 ```bash
 go build -o web-researcher-mcp ./cmd/web-researcher-mcp   # Build

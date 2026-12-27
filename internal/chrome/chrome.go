@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,6 +23,10 @@ import (
 
 // ErrNoBrowser means this machine has no browser to render pages with.
 var ErrNoBrowser = errors.New("chrome: no browser found")
+
+// ErrDownloading means there is no usable browser yet but one is on its way, so
+// a failure it caused should not be remembered.
+var ErrDownloading = errors.New("chrome: a copy of Chrome is downloading, try again in a minute")
 
 // probeTimeout bounds one start-and-render check.
 const probeTimeout = 20 * time.Second
@@ -64,8 +69,10 @@ var extraPaths = []string{
 }
 
 // Installed returns the Chrome, Chromium or Edge installed on this machine, or
-// "" when there is none.
-func Installed() string {
+// "" when there is none. A variable so tests can stand in a bare machine.
+var Installed = installed
+
+func installed() string {
 	if bin, ok := launcher.LookPath(); ok {
 		return bin
 	}
@@ -80,22 +87,28 @@ func Installed() string {
 	return ""
 }
 
-// Candidates lists the binaries to try, best first. An explicit chromePath is
-// the only candidate, so a configured browser is never replaced silently.
-func Candidates(chromePath string) []string {
+// Candidates lists the binaries to try, best first: the installed browser, then
+// the downloaded copy. An explicit chromePath is the only candidate, so a
+// configured browser is never replaced silently. A nil store has no copy.
+func Candidates(chromePath string, store *Store) []string {
 	if chromePath != "" {
 		return []string{chromePath}
 	}
+	var out []string
 	if bin := Installed(); bin != "" {
-		return []string{bin}
+		out = append(out, bin)
 	}
-	return nil
+	if bin := store.Binary(); bin != "" {
+		out = append(out, bin)
+	}
+	return out
 }
 
-// Select returns the first candidate that starts and renders a page.
-func Select(ctx context.Context, chromePath string, noSandbox bool) (Engine, error) {
+// Select returns the first candidate that starts and renders a page. With no
+// working browser and a store, it starts a download for later calls.
+func Select(ctx context.Context, chromePath string, noSandbox bool, store *Store) (Engine, error) {
 	err := ErrNoBrowser
-	for _, bin := range Candidates(chromePath) {
+	for _, bin := range Candidates(chromePath, store) {
 		e, probeErr := Probe(ctx, bin, noSandbox)
 		if probeErr == nil {
 			return e, nil
@@ -103,12 +116,27 @@ func Select(ctx context.Context, chromePath string, noSandbox bool) (Engine, err
 		slog.Warn("browser did not start", "bin", bin, "error", probeErr)
 		err = probeErr
 	}
+	// After a failed download Refresh reports nothing running, so the real error
+	// comes back instead of "retry" forever.
+	if chromePath == "" && store.Refresh() && store.Binary() == "" {
+		err = fmt.Errorf("%w (%w)", ErrDownloading, err)
+	}
 	return Engine{}, err
+}
+
+// probeRetry keeps a browser that fails to start from costing every caller the
+// full probe time.
+const probeRetry = time.Minute
+
+type failedProbe struct {
+	err error
+	at  time.Time
 }
 
 var (
 	probeMu sync.Mutex
 	probed  = map[string]Engine{}
+	failed  = map[string]failedProbe{}
 )
 
 // Probe starts bin once, renders a page and reads the browser's identity. The
@@ -119,6 +147,14 @@ var (
 // with the sandbox (no user namespaces, AppArmor, some containers) is run
 // without it, with a warning.
 func Probe(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
+	// CHROME_PATH may be a command name such as "chromium".
+	if !strings.ContainsRune(bin, filepath.Separator) && !strings.Contains(bin, "/") {
+		found, err := exec.LookPath(bin)
+		if err != nil {
+			return Engine{}, fmt.Errorf("chrome: %w", err)
+		}
+		bin = found
+	}
 	info, err := os.Stat(bin)
 	if err != nil {
 		return Engine{}, fmt.Errorf("chrome: %w", err)
@@ -131,8 +167,12 @@ func Probe(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
 	if e, ok := probed[key]; ok {
 		return e, nil
 	}
+	if f, ok := failed[key]; ok && time.Since(f.at) < probeRetry {
+		return Engine{}, f.err
+	}
 	e, err := render(ctx, bin, off)
-	if err != nil && !off && runtime.GOOS == "linux" && ctx.Err() == nil {
+	// A slow start says nothing about the sandbox, so a timeout never drops it.
+	if err != nil && !off && runtime.GOOS == "linux" && !errors.Is(err, context.DeadlineExceeded) {
 		sandboxErr := err
 		if e, err = render(ctx, bin, true); err == nil {
 			slog.Warn("Chrome's sandbox cannot run on this system; pages are rendered without it. "+
@@ -141,6 +181,7 @@ func Probe(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
 		}
 	}
 	if err != nil {
+		failed[key] = failedProbe{err, time.Now()}
 		return Engine{}, err
 	}
 	probed[key] = e
@@ -148,9 +189,14 @@ func Probe(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
 }
 
 // render does one headless start of bin on an empty temporary profile.
-func render(ctx context.Context, bin string, noSandbox bool) (Engine, error) {
+func render(ctx context.Context, bin string, noSandbox bool) (engine Engine, err error) {
 	ctx, cancel := context.WithTimeout(ctx, probeTimeout)
 	defer cancel()
+	defer func() {
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("%w: %w", err, ctx.Err())
+		}
+	}()
 
 	dir, err := os.MkdirTemp("", "wr-probe-")
 	if err != nil {
