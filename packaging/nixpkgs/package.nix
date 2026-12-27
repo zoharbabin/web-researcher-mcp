@@ -24,9 +24,6 @@
   # Pure Go, no C dependencies.
   env.CGO_ENABLED = 0;
 
-  # vendor hash: run `nix build` with lib.fakeHash first, then paste the real
-  # hash reported in the error. Or run: nix-prefetch-github --nix zoharbabin
-  # web-researcher-mcp --rev v<VERSION> then compute vendorHash separately.
   vendorHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
   # A developer tool that only generates the Python client.
@@ -54,7 +51,7 @@
       web-researcher-mcp is a Model Context Protocol (MCP) server that gives AI
       assistants web search, content extraction, academic/patent/SEC filing/
       case-law/economic data lookup, and multi-step research with real, verifiable
-      citations. Supports DuckDuckGo (zero-config), Google Custom Search, Brave,
+      citations. Supports DuckDuckGo (zero-config), Brave,
       Exa, Tavily, and more. Runs over STDIO or HTTP transport.
     '';
     homepage = "https://github.com/zoharbabin/web-researcher-mcp";
