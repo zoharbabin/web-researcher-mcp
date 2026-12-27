@@ -198,6 +198,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 			ctx = scraper.WithCookies(ctx, cookies)
 		}
 		hintFor := func() string { return loginHintForKind(deps, authKind, input.URL) }
+		failureHint := func(err error) string { return errorHintFor(deps, authKind, input.URL, err) }
 
 		// Raw mode returns the page bytes verbatim (no sanitization, no
 		// content extraction) so an LLM can inspect source such as JSON or
@@ -236,7 +237,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 				recordToolCall(deps, "scrape_page", time.Since(start), neg, "upstream_error", true)
 				auditToolCall(ctx, deps, "scrape_page", time.Since(start), neg, "upstream_error")
 				trackScrapeOutcome(ctx, deps, input.SessionID, input.URL, neg)
-				return scrapeErrorResponseHint(neg, input.URL, hintFor()), nil, nil
+				return scrapeErrorResponseHint(neg, input.URL, failureHint(neg)), nil, nil
 			}
 		}
 
@@ -256,7 +257,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 				writeNegCache(ctx, deps, input.URL, se)
 			}
 			trackScrapeOutcome(ctx, deps, input.SessionID, input.URL, err)
-			return scrapeErrorResponseHint(err, input.URL, hintFor()), nil, nil
+			return scrapeErrorResponseHint(err, input.URL, failureHint(err)), nil, nil
 		}
 
 		// Full mode keeps the whole cleaned page here and cuts it per request below.
@@ -715,7 +716,7 @@ func scrapeRaw(ctx context.Context, deps Dependencies, input scrapePageInput, ma
 		recordToolCall(deps, "scrape_page", time.Since(start), neg, "upstream_error", true)
 		auditToolCall(ctx, deps, "scrape_page", time.Since(start), neg, "upstream_error")
 		trackScrapeOutcome(ctx, deps, input.SessionID, input.URL, neg)
-		return scrapeErrorResponseHint(neg, input.URL, loginHintForKind(deps, rawAuthKind(authed), input.URL)), nil, nil
+		return scrapeErrorResponseHint(neg, input.URL, errorHintFor(deps, rawAuthKind(authed), input.URL, neg)), nil, nil
 	}
 
 	result, err := deps.Scraper.ScrapeRaw(ctx, input.URL, maxLength)
@@ -727,7 +728,7 @@ func scrapeRaw(ctx context.Context, deps Dependencies, input scrapePageInput, ma
 			writeNegCache(ctx, deps, input.URL, se)
 		}
 		trackScrapeOutcome(ctx, deps, input.SessionID, input.URL, err)
-		return scrapeErrorResponseHint(err, input.URL, loginHintForKind(deps, rawAuthKind(authed), input.URL)), nil, nil
+		return scrapeErrorResponseHint(err, input.URL, errorHintFor(deps, rawAuthKind(authed), input.URL, err)), nil, nil
 	}
 
 	contentLen := len(result.Content)
@@ -953,9 +954,9 @@ func scrapeErrorResponse(err error, url string) *mcp.CallToolResult {
 	return scrapeErrorResponseHint(err, url, "")
 }
 
-// scrapeErrorResponseHint is scrapeErrorResponse plus loginHint, appended to an
-// auth-required error so the caller learns to run site_login.
-func scrapeErrorResponseHint(err error, url, loginHint string) *mcp.CallToolResult {
+// scrapeErrorResponseHint is scrapeErrorResponse plus hint, added to an
+// auth-required or blocked error so the caller learns to run site_login.
+func scrapeErrorResponseHint(err error, url, hint string) *mcp.CallToolResult {
 	var se *scraper.ScrapeError
 	if !errors.As(err, &se) {
 		return structuredError(
@@ -985,15 +986,20 @@ func scrapeErrorResponseHint(err error, url, loginHint string) *mcp.CallToolResu
 		// A bot/JS-wall or 403 is the remote site refusing us — not a server bug.
 		// Guide to an alternative source; do NOT suggest a bug report (matches the
 		// inform_user suggestedAction set in scrapeErrorToToolError).
-		msg = fmt.Sprintf("Blocked: %s uses bot detection. Try an alternative source — its content can't be read directly.", url)
+		msg = fmt.Sprintf("Blocked: %s uses bot detection.", url)
+		if hint != "" {
+			msg += " " + hint
+		} else {
+			msg += " Try an alternative source — its content can't be read directly."
+		}
 	case scraper.ErrContent:
 		msg = fmt.Sprintf("No content extracted from %s. May need browser rendering. Report at %s", url, issueURL)
 	case scraper.ErrNotFound:
 		msg = fmt.Sprintf("Not found: %s does not exist (404/410, or the domain could not be resolved). Check the URL.", url)
 	case scraper.ErrAuth:
 		msg = fmt.Sprintf("Auth required: %s is behind a login wall.", url)
-		if loginHint != "" {
-			msg += " " + loginHint
+		if hint != "" {
+			msg += " " + hint
 		}
 	case scraper.ErrRateLimit:
 		msg = fmt.Sprintf("Rate limited on %s. Retry in 60 seconds.", url)

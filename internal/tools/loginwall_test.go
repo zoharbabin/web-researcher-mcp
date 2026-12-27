@@ -158,3 +158,40 @@ func TestScrapeAuthErrorNamesSiteLogin(t *testing.T) {
 		t.Fatalf("401 with a saved login should say it looks expired: %s", text)
 	}
 }
+
+func TestScrapeBlockedSuggestsSiteLogin(t *testing.T) {
+	e := newVaultEnv(t)
+	e.grant(t, "default", "alice")
+	url := wallSite(t, http.StatusForbidden)
+	_, text := callVaultTool(t, e.client(t, "default", "bob"), "scrape_page", map[string]any{"url": url})
+	if !strings.Contains(text, "Blocked:") || !strings.Contains(text, "may get past the block") || !strings.Contains(text, "site_login") {
+		t.Fatalf("a blocked page should offer site_login: %s", text)
+	}
+
+	e.seed(t, "default", "alice")
+	_, text = callVaultTool(t, e.client(t, "default", "alice"), "scrape_page", map[string]any{"url": url})
+	if !strings.Contains(text, "blocked even with the saved sign-in") || !strings.Contains(text, "replace=true") {
+		t.Fatalf("blocked with a saved login should say to renew it: %s", text)
+	}
+
+	e2 := newVaultEnv(t)
+	e2.deps.CookieVault, e2.deps.CookieCapturer = nil, nil
+	_, text = callVaultTool(t, e2.client(t, "default", "bob"), "scrape_page", map[string]any{"url": wallSite(t, http.StatusForbidden)})
+	if strings.Contains(text, "site_login") || !strings.Contains(text, "alternative source") {
+		t.Fatalf("without site_login the hint must be absent: %s", text)
+	}
+}
+
+// No login can be saved for an IP or a public suffix, so none is suggested.
+func TestBlockedHintNeedsASiteThatCanSaveALogin(t *testing.T) {
+	t.Parallel()
+	d := newVaultEnv(t).deps
+	for _, u := range []string{"https://httpbin.org/status/403", "http://192.0.2.1/x"} {
+		if got := blockedHintForKind(d, "", u); got != "" {
+			t.Errorf("%s: hint = %q, want empty", u, got)
+		}
+	}
+	if got := blockedHintForKind(d, "", "https://www.glassdoor.com/x"); !strings.Contains(got, "glassdoor.com") {
+		t.Errorf("hint %q must name the site", got)
+	}
+}

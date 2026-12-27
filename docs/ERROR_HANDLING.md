@@ -311,6 +311,8 @@ Blocked: x.com uses bot detection. Try an alternative source — its content can
 {"error":{"kind":"blocked","retryable":false,"suggestedAction":"inform_user","detail":"access blocked: HTTP 403"}}
 ```
 
+When `site_login` is available, the second sentence says instead that signing in may get past the block.
+
 ### 2. Errors are categorized, not strings
 
 The `ErrorKind` enum means tool handlers can switch on category rather than parsing error messages. This keeps the mapping stable even as providers change their error formats.
