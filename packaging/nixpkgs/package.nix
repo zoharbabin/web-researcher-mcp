@@ -12,13 +12,13 @@
   __structuredAttrs = true;
 
   pname = "web-researcher-mcp";
-  version = "1.53.1";
+  version = "1.37.3";
 
   src = fetchFromGitHub {
     owner = "zoharbabin";
     repo = "web-researcher-mcp";
     tag = "v${finalAttrs.version}";
-    hash = "sha256-2x7hemAm6Aor+dBhUa0kgFXjTEwgHo2InwRFZZ3MTJQ=";
+    hash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
   };
 
   # Pure Go, no C dependencies.
@@ -27,7 +27,7 @@
   # vendor hash: run `nix build` with lib.fakeHash first, then paste the real
   # hash reported in the error. Or run: nix-prefetch-github --nix zoharbabin
   # web-researcher-mcp --rev v<VERSION> then compute vendorHash separately.
-  vendorHash = "sha256-1EhlZgm4RjO6/8tvV1h/zCux7ewukJ9tG33v7P+pbQ4=";
+  vendorHash = "sha256-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
 
   # A developer tool that only generates the Python client.
   excludedPackages = [ "cmd/gen-python-client" ];
