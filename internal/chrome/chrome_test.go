@@ -2,6 +2,7 @@ package chrome
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -112,25 +113,35 @@ func TestProbeSandboxFallback(t *testing.T) {
 	}
 }
 
-// A first start that hangs, for example on a cold disk, gets a second try.
+// A start that times out gets one more try before the browser counts as broken,
+// and a timeout never drops the sandbox.
 func TestProbeRetriesASlowStart(t *testing.T) {
-	bin := installedOrSkip(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("needs a shell script")
 	}
 	old := probeTimeout
-	probeTimeout = 10 * time.Second
+	probeTimeout = 3 * time.Second
 	t.Cleanup(func() { probeTimeout = old })
 
 	dir := t.TempDir()
-	marker := filepath.Join(dir, "started")
-	wrapper := filepath.Join(dir, "chrome-slow-first-start")
-	script := "#!/bin/sh\n[ -e '" + marker + "' ] || { : > '" + marker + "'; exec sleep 60; }\nexec '" + bin + "' \"$@\"\n"
-	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil { // #nosec G306 -- test script must run
+	starts := filepath.Join(dir, "starts")
+	hang := filepath.Join(dir, "chrome-hangs")
+	script := "#!/bin/sh\necho \"$*\" >> '" + starts + "'\nexec sleep 60\n"
+	if err := os.WriteFile(hang, []byte(script), 0o700); err != nil { // #nosec G306 -- test script must run
 		t.Fatal(err)
 	}
-	if _, err := Probe(context.Background(), wrapper, os.Getenv("CI") != "" && runtime.GOOS == "linux"); err != nil {
+	if _, err := Probe(context.Background(), hang, false); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a timeout", err)
+	}
+	got, err := os.ReadFile(starts) // #nosec G304 -- test file
+	if err != nil {
 		t.Fatal(err)
+	}
+	if n := strings.Count(string(got), "\n"); n != 2 {
+		t.Errorf("starts = %d, want 2", n)
+	}
+	if os.Geteuid() != 0 && strings.Contains(string(got), "--no-sandbox") {
+		t.Error("a timeout dropped the sandbox")
 	}
 }
 
