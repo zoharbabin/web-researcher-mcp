@@ -21,6 +21,7 @@ import (
 type browserPool struct {
 	mu          sync.Mutex
 	browser     *rod.Browser
+	bin         string // binary the browser runs
 	launcher    *launcher.Launcher
 	initErr     error
 	idleTimeout time.Duration
@@ -39,7 +40,7 @@ var (
 // within idleTimeout, it is closed automatically, bounding how long a single
 // browser-tier scrape pins a Chromium process — and its macOS Dock icon —
 // after activity stops. Zero disables the idle-close timer.
-func getBrowserPool(chromePath string, noSandbox bool, maxPages int, idleTimeout time.Duration) *browserPool {
+func getBrowserPool(chromePath string, noSandbox bool, store *chrome.Store, maxPages int, idleTimeout time.Duration) *browserPool {
 	poolOnce.Do(func() {
 		pool = &browserPool{}
 	})
@@ -55,8 +56,12 @@ func getBrowserPool(chromePath string, noSandbox bool, maxPages int, idleTimeout
 		slog.Warn("browser pool detected dead connection", "phase", "liveness-check", "action", "relaunching", "chromePath", chromePath)
 		pool.closeLocked()
 	}
+	// A downloaded browser moves to its newer copy once no scrape is using it.
+	if pool.browser != nil && store.InUse(pool.bin) && pool.activeUses == 0 {
+		pool.closeLocked()
+	}
 	if pool.browser == nil {
-		pool.init(chromePath, noSandbox)
+		pool.init(chromePath, noSandbox, store)
 	}
 	pool.idleTimeout = idleTimeout
 	if pool.browser != nil {
@@ -149,11 +154,11 @@ func (bp *browserPool) connectedLocked() bool {
 	return err == nil
 }
 
-func (bp *browserPool) init(chromePath string, noSandbox bool) {
+func (bp *browserPool) init(chromePath string, noSandbox bool, store *chrome.Store) {
 	bp.initErr = nil
 	// Bounded by the probe's own timeout: a relaunch must not be cut short by
 	// one caller's deadline, since every later caller shares this browser.
-	engine, err := chrome.Select(context.Background(), chromePath, noSandbox)
+	engine, err := chrome.Select(context.Background(), chromePath, noSandbox, store)
 	if err != nil {
 		bp.initErr = fmt.Errorf("chrome launch failed: %w", err)
 		slog.Warn("browser pool init failed", "phase", "select", "error", err, "chromePath", chromePath)
@@ -216,6 +221,7 @@ func (bp *browserPool) init(chromePath string, noSandbox bool) {
 
 	bp.browser = browser
 	bp.launcher = l
+	bp.bin = engine.Bin
 }
 
 // denyDownloads stops Chromium from saving files. In the default context, a URL
@@ -281,7 +287,7 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
+	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.BrowserStore, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
 	browser := bp.acquire()
 	defer bp.release()
 

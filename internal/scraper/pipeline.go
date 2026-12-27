@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -42,6 +43,8 @@ type PipelineConfig struct {
 	AllowedDomains          []string
 	ChromePath              string
 	ChromeNoSandbox         bool // every browser runs without Chrome's sandbox (CHROME_NO_SANDBOX)
+	// BrowserStore downloads Chrome for machines with no browser; nil turns that off.
+	BrowserStore *chrome.Store
 	// BrowserIdleTimeout closes the browser pool's Chromium process after this
 	// long with no scrapeBrowser/ExtractLinks call (#460), bounding how long a
 	// single browser-tier scrape pins a Chromium process (and its Dock icon on
@@ -847,11 +850,15 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 	// surface as not_found, not as the browser tier's content_empty/browser error.
 	var parts []string
 	allNetwork := true
+	var downloading error
 	highestKind := ErrContent
 	bestPriority := -1
 	for _, o := range outcomes {
 		switch {
 		case o.err != nil:
+			if errors.Is(o.err, chrome.ErrDownloading) {
+				downloading = chrome.ErrDownloading
+			}
 			parts = append(parts, fmt.Sprintf("%s: %s", o.name, sanitizeTierError(o.err)))
 			if se, ok := o.err.(*ScrapeError); ok {
 				// A pure-network failure leaves allNetwork true so a run where
@@ -891,7 +898,13 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 		highestKind = ErrValidation
 	}
 
-	return nil, &ScrapeError{Kind: highestKind, Message: msg, URL: url}
+	// The browser has not had its turn yet, so "blocked" or "empty" from the
+	// simpler tiers is not the last word on this page.
+	if downloading != nil && scrapeKindPriority(highestKind) <= scrapeKindPriority(ErrBlocked) {
+		highestKind = ErrBrowser
+	}
+
+	return nil, &ScrapeError{Kind: highestKind, Message: msg, Cause: downloading, URL: url}
 }
 
 // followIframeCandidates tries up to maxIframeCandidates server-rendered
@@ -1171,7 +1184,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 
-	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
+	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.BrowserStore, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
 	browser := bp.acquire()
 	defer bp.release()
 	if browser == nil {
@@ -1214,12 +1227,12 @@ const chromeDisabled = ChromeDisabled
 
 // browserEnabled reports whether the browser (go-rod) scraping tier should run.
 // CHROME_PATH="disabled" forces it off; an explicit path forces it on; an empty
-// path falls back to autodetecting a local Chromium/Chrome install.
+// path uses the installed browser, or a downloaded one where BrowserStore is set.
 func (p *Pipeline) browserEnabled() bool {
 	if p.config.ChromePath == chromeDisabled {
 		return false
 	}
-	return p.config.ChromePath != "" || chromeAvailable()
+	return p.config.ChromePath != "" || chromeAvailable() || p.config.BrowserStore != nil
 }
 
 // validateScrapeURL is the single boundary validator for all scrape entry
@@ -1382,8 +1395,7 @@ func timeoutStat(path string) (any, error) {
 	}
 	ch := make(chan result, 1)
 	go func() {
-		// #nosec G111 -- path is from a fixed internal allowlist of chromium binary locations, not user input
-		_, err := http.Dir("/").Open(path)
+		_, err := os.Stat(path)
 		ch <- result{err}
 	}()
 	select {

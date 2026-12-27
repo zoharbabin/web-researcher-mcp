@@ -63,7 +63,7 @@ func profileOrigin(t *testing.T) (pageURL string, withCookie *atomic.Int32) {
 // session_capture consent, in cacheDir (the dir the binary under test will use).
 func seedProfile(t *testing.T, cacheDir string, sub cookievault.Subject) string {
 	t.Helper()
-	bin := cookievault.ResolveBrowser("")
+	bin := cookievault.ResolveBrowser("", nil)
 	if bin == "" {
 		t.Skip("no Chrome or Chromium installed")
 	}

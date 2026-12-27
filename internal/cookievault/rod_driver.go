@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/go-rod/rod/lib/proto"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 )
 
 // RodDriver is the production Driver: a visible Chromium driven by go-rod.
@@ -15,12 +17,12 @@ type RodDriver struct {
 	chromePath string
 	headless   bool // tests only; production login must be visible
 	noSandbox  bool
+	store      *chrome.Store
 }
 
 // NewRodDriver returns a headed Driver. An empty chromePath uses the
 // browser already installed on the machine (Chrome first), so the user signs
-// in with the browser they know. Only when none is installed does rod download
-// its own Chromium.
+// in with the browser they know.
 func NewRodDriver(chromePath string) *RodDriver {
 	return &RodDriver{chromePath: chromePath}
 }
@@ -32,9 +34,15 @@ func (d *RodDriver) WithNoSandbox(v bool) *RodDriver {
 	return d
 }
 
-// BrowserBin returns the browser binary this driver launches ("" when go-rod
-// will download one).
-func (d *RodDriver) BrowserBin() string { return ResolveBrowser(d.chromePath) }
+// WithStore lets a machine with no browser use a downloaded copy of Chrome.
+func (d *RodDriver) WithStore(s *chrome.Store) *RodDriver {
+	d.store = s
+	return d
+}
+
+// BrowserBin returns the browser binary this driver launches, or "" when there
+// is none yet.
+func (d *RodDriver) BrowserBin() string { return ResolveBrowser(d.chromePath, d.store) }
 
 func (d *RodDriver) launch(profileDir string, headless bool) BrowserLaunch {
 	return BrowserLaunch{Bin: d.BrowserBin(), Dir: profileDir, Headless: headless, NoSandbox: d.noSandbox || d.headless}
@@ -42,6 +50,12 @@ func (d *RodDriver) launch(profileDir string, headless bool) BrowserLaunch {
 
 // Open launches Chromium on profileDir and navigates to loginURL.
 func (d *RodDriver) Open(ctx context.Context, loginURL, profileDir string) (Session, error) {
+	// The user is waiting for a window, so download now rather than later.
+	if d.store != nil && d.BrowserBin() == "" {
+		if err := d.store.Update(ctx); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
+		}
+	}
 	pb, err := LaunchBrowser(d.launch(profileDir, d.headless))
 	if err != nil {
 		return nil, err

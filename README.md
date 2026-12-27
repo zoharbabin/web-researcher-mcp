@@ -751,7 +751,7 @@ The server starts even with missing credentials (to allow MCP handshake). Set yo
 <details>
 <summary><strong>Some pages come back empty</strong></summary>
 
-For JavaScript-heavy sites, the tool uses a real browser. With the binary install it uses the Chrome, Chromium or Edge already on your machine; set `CHROME_PATH` to choose another one. The Docker image ships with Chromium bundled (`CHROME_PATH` preset), so JavaScript rendering works out of the box — no download.
+For JavaScript-heavy sites, the tool uses a real browser. With the binary install it uses the Chrome, Chromium or Edge already on your machine; set `CHROME_PATH` to choose another one. With none installed, it downloads Google's Chrome for Testing (about 200 MB) on first use; `CHROME_AUTO_DOWNLOAD=false` turns that off. The Docker image ships with Chromium bundled (`CHROME_PATH` preset), so JavaScript rendering works out of the box — no download.
 
 </details>
 

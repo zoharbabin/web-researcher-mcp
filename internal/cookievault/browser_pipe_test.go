@@ -11,7 +11,7 @@ import (
 // launchTestBrowser starts a headless profile browser, or skips when none is installed.
 func launchTestBrowser(t *testing.T) *ProfileBrowser {
 	t.Helper()
-	bin := ResolveBrowser("")
+	bin := ResolveBrowser("", nil)
 	if bin == "" {
 		t.Skip("no browser installed")
 	}

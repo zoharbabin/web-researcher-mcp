@@ -75,7 +75,7 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 		}
 	}
 	if bin == "" {
-		bin = cookievault.ResolveBrowser(p.config.ChromePath)
+		bin = cookievault.ResolveBrowser(p.config.ChromePath, p.config.BrowserStore)
 	}
 	pb, err := cookievault.LaunchBrowser(cookievault.BrowserLaunch{Bin: bin, Dir: spec.Dir, Headless: true, NoSandbox: p.config.ChromeNoSandbox})
 	if err != nil {

@@ -33,6 +33,8 @@ When you ask your AI assistant to search or read a page, here is exactly what ha
 | Scraped page content | Fetched from the website to your machine. Pages the local tiers cannot read are also tried through Jina Reader (the page URL goes to r.jina.ai; turn off with `JINA_READER_DISABLED=true`). x.com and twitter.com URLs go to FxTwitter and xcancel. If you set `EXA_API_KEY`, Exa is a last-resort extractor | You, plus Jina, FxTwitter/xcancel and Exa for pages routed through them |
 | Local cache | Stored on your device, optionally encrypted (AES-256) | Only you |
 
+A binary install with no Chrome, Chromium or Edge also downloads Chrome for Testing from Google, and checks daily for a newer one while using it. Google sees your IP address, as for any download. Nothing about your research is sent. `CHROME_AUTO_DOWNLOAD=false` turns it off.
+
 The key point: **your search queries travel directly from your machine to the search provider.** We are not in the middle. We never see what you search for.
 
 ## Third-Party Search Providers

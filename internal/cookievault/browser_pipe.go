@@ -13,7 +13,6 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/cdp"
-	"github.com/go-rod/rod/lib/launcher"
 )
 
 // pipeTransport carries DevTools messages over the two pipes Chrome reads and
@@ -45,14 +44,6 @@ func (p *pipeTransport) Read() ([]byte, error) {
 // browser exits by itself when the pipe closes, including when this process dies.
 // The platform files supply configureChild, pipeFlags and killTree.
 func launchPipe(o BrowserLaunch) (*ProfileBrowser, error) {
-	bin := o.Bin
-	if bin == "" {
-		var err error
-		if bin, err = launcher.NewBrowser().Get(); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
-		}
-	}
-
 	toBrowserR, toBrowserW, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
@@ -71,7 +62,7 @@ func launchPipe(o BrowserLaunch) (*ProfileBrowser, error) {
 	// work dir this package created. Nothing here comes from a tool caller.
 	// The browser outlives the launch call, so it gets no cancellable context;
 	// Shutdown ends it.
-	cmd := exec.CommandContext(context.Background(), bin, args...) // #nosec G204 -- see above
+	cmd := exec.CommandContext(context.Background(), o.Bin, args...) // #nosec G204 -- see above
 	configureChild(cmd, toBrowserR, fromBrowserW)
 	startErr := cmd.Start()
 	_ = toBrowserR.Close() // the child holds its own copies

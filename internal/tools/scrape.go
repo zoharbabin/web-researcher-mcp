@@ -16,6 +16,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
 	"github.com/zoharbabin/web-researcher-mcp/internal/cookievault"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
@@ -892,6 +893,9 @@ func negCacheKey(url string) string {
 // error is recorded — the reconstructed message flows through that identical
 // path, so a cached failure is masked exactly like a live one.)
 func writeNegCache(ctx context.Context, deps Dependencies, url string, se *scraper.ScrapeError) {
+	if errors.Is(se, chrome.ErrDownloading) {
+		return // the next try has a browser
+	}
 	val := strconv.Itoa(int(se.Kind)) + "\x00" + se.Message
 	deps.Cache.Set(ctx, negCacheKey(url), []byte(val), negCacheTTL(se.Kind))
 }
@@ -974,6 +978,9 @@ func scrapeErrorResponseHint(err error, url, loginHint string) *mcp.CallToolResu
 		msg = fmt.Sprintf("URL rejected for %s: %s. Provide a valid public http(s) URL.", url, se.Message)
 	case scraper.ErrBrowser:
 		msg = fmt.Sprintf("Scrape failed: Chrome unavailable. Set CHROME_PATH or install Chrome. Report at %s", issueURL)
+		if errors.Is(se, chrome.ErrDownloading) {
+			msg = fmt.Sprintf("Not ready: %s needs a browser, and one is downloading. Retry in a minute.", url)
+		}
 	case scraper.ErrBlocked:
 		// A bot/JS-wall or 403 is the remote site refusing us — not a server bug.
 		// Guide to an alternative source; do NOT suggest a bug report (matches the
