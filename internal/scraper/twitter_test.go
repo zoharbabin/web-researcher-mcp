@@ -1,9 +1,7 @@
 package scraper
 
 import (
-	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"testing"
 )
@@ -176,25 +174,35 @@ func TestFormatTweetResult_EngagementSignals(t *testing.T) {
 	}
 }
 
-// A post the API says is gone is not looked for on the page.
-func TestScrapeTwitterKeepsNotFound(t *testing.T) {
+// x.com answers 200 for missing posts and accounts, so the title decides.
+func TestXPage(t *testing.T) {
 	t.Parallel()
-	var hosts []string
-	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
-	p.client = &http.Client{Transport: stubTransport(func(r *http.Request) (*http.Response, error) {
-		hosts = append(hosts, r.URL.Host)
-		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
-	})}
-	_, err := p.scrapeTwitter(context.Background(), "https://x.com/golang/status/1", 1000)
-	var se *ScrapeError
-	if !errors.As(err, &se) || se.Kind != ErrNotFound {
-		t.Fatalf("err = %v, want not_found", err)
-	}
-	if len(hosts) != 1 || hosts[0] != "api.fxtwitter.com" {
-		t.Errorf("requests = %v, want only the API", hosts)
+	for title, gone := range map[string]bool{
+		"User Profile Not Found - X | 404 Error": true,
+		"Post Not Found - X | 404 Error":         true,
+		"Go (@golang) / X":                       false,
+		`jack on X: "404 not found" / X`:         false,
+	} {
+		res, err := xPage("https://x.com/a", &ScrapeResult{Title: title}, nil, nil)
+		var se *ScrapeError
+		if got := errors.As(err, &se) && se.Kind == ErrNotFound; got != gone || (res == nil) != gone {
+			t.Errorf("title %q: res %+v, err %v, want gone=%v", title, res, err, gone)
+		}
 	}
 }
 
-type stubTransport func(*http.Request) (*http.Response, error)
-
-func (f stubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestXPageUnreadable(t *testing.T) {
+	t.Parallel()
+	apiGone := classifyHTTPStatus(404, "u", "fxtwitter")
+	blocked := classifyHTTPStatus(403, "u", "jina")
+	for url, want := range map[string]ErrorKind{
+		"https://x.com/a/status/1": ErrNotFound,
+		"https://x.com/a":          ErrBlocked,
+	} {
+		_, err := xPage(url, nil, blocked, apiGone)
+		var se *ScrapeError
+		if !errors.As(err, &se) || se.Kind != want {
+			t.Errorf("%s: err %v, want kind %v", url, err, want)
+		}
+	}
+}

@@ -39,13 +39,28 @@ func (p *Pipeline) scrapeTwitter(ctx context.Context, url string, maxLength int)
 	if fxErr == nil && result != nil {
 		return result, nil
 	}
-	// A post or profile the API says is gone stays gone.
+	// The API can answer "not found" for accounts that exist, so the page
+	// itself decides.
+	page, err := p.scrapeWithTieredFallback(ctx, url, maxLength)
+	return xPage(url, page, err, fxErr)
+}
+
+// xNotFoundTitleRe matches the title x.com draws, with status 200, for a
+// missing post or account.
+var xNotFoundTitleRe = regexp.MustCompile(`(?i)\b(profile|post) not found - x\b`)
+
+// xPage turns x.com's drawn "not found" page into a not_found error. When the
+// page can't be read, the API's "not found" still stands for a post, but not
+// for an account.
+func xPage(url string, page *ScrapeResult, err, apiErr error) (*ScrapeResult, error) {
+	if err == nil && page != nil && xNotFoundTitleRe.MatchString(page.Title) {
+		return nil, classifyHTTPStatus(http.StatusNotFound, url, "browser")
+	}
 	var se *ScrapeError
-	if errors.As(fxErr, &se) && se.Kind == ErrNotFound {
+	if err != nil && twitterTweetRegex.MatchString(url) && errors.As(apiErr, &se) && se.Kind == ErrNotFound {
 		return nil, se
 	}
-	// Otherwise read the page itself, as a signed-out visitor would.
-	return p.scrapeWithTieredFallback(ctx, url, maxLength)
+	return page, err
 }
 
 func (p *Pipeline) scrapeViaFxTwitter(ctx context.Context, rawURL string, maxLength int) (*ScrapeResult, error) {

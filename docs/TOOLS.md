@@ -434,7 +434,8 @@ Raw responses are keyed like any other scrape: the cache key includes `mode` (so
       ├─ Recovers Cloudflare/JS-heavy pages the local HTTP tiers (a, b) cannot,
       │  without paying for the browser tier
       ├─ Keyless free tier; optional JINA_API_KEY only raises the rate limit
-      └─ If empty content or HTTP error → next tier
+      └─ If empty content, HTTP error, or the target answered Jina with status
+         400 or higher (data.httpStatus) → next tier
 
    d) Tier 3: HTML EXTRACTION via goquery (standard, ~500ms)
       ├─ Fetch page with standard Accept header
@@ -499,7 +500,7 @@ Later calls are served from the cache for 1 hour. Scrapes that use a saved `site
 - medium.com, dev.to
 - frontify.com, bsky.app, tiktok.com, threads.net
 
-Note: twitter.com and x.com are **not** in the SPA list — they use a dedicated FxTwitter API path, not the browser tier.
+Note: twitter.com and x.com are **not** in the SPA list. They try the FxTwitter API first. When it fails, including "not found", the normal tiers read the page, and x.com's own "not found" page becomes a `not_found` error. If the page can't be read, the API's "not found" stands for a post, not for a profile.
 
 ### Cache
 - Key: SHA-256 of (`url` + `mode`), plus `max_length` in `raw` mode only. `full` mode caches the whole cleaned page (up to 2,000,000 bytes) and cuts it per request, so `offset` and `max_length` are not in the key

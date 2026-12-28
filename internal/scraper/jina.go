@@ -94,6 +94,11 @@ func (p *Pipeline) scrapeJina(ctx context.Context, pageURL string, maxLength int
 	if err := json.Unmarshal(body, &jr); err != nil {
 		return nil, contentError(pageURL, fmt.Sprintf("jina: parse response: %v", err))
 	}
+	// Jina answers 200 and returns the target's error page as content. Treat the
+	// target's status as the other tiers do.
+	if jr.Data.HTTPStatus >= 400 {
+		return nil, classifyHTTPStatus(jr.Data.HTTPStatus, pageURL, "jina")
+	}
 	if jr.Data.Content == "" {
 		return nil, contentError(pageURL, "jina returned no extractable content")
 	}
@@ -122,7 +127,8 @@ type jinaResponse struct {
 }
 
 type jinaData struct {
-	Title   string `json:"title"`
-	URL     string `json:"url"`
-	Content string `json:"content"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
+	Content    string `json:"content"`
+	HTTPStatus int    `json:"httpStatus"` // status the target answered Jina with
 }

@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -261,5 +262,23 @@ func TestCloudProxyTiersRefusePrivateTargets(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Errorf("proxy received %d request(s) for private targets, want 0", hits)
+	}
+}
+
+func TestScrapeJinaTargetErrorStatus(t *testing.T) {
+	for status, want := range map[int]ErrorKind{404: ErrNotFound, 410: ErrNotFound, 403: ErrBlocked} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"code":200,"data":{"title":"Not Found","content":"a long error page","httpStatus":%d}}`, status)
+		}))
+		withJinaEndpoint(t, srv.URL+"/")
+
+		p := NewPipeline(PipelineConfig{MaxConcurrency: 2, AllowPrivateIPs: true})
+		res, err := p.scrapeJina(context.Background(), "https://x.example/missing", 5000, false)
+		srv.Close()
+
+		var se *ScrapeError
+		if !errors.As(err, &se) || se.Kind != want {
+			t.Errorf("status %d: res %+v, err %v, want kind %v", status, res, err, want)
+		}
 	}
 }
