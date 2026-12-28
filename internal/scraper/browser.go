@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	neturl "net/url"
@@ -410,12 +411,14 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	// before rather than guessing.
 	// The one exception is an app that answers 404 and then draws the page
 	// (appshell.go). The drawn page is checked again below.
-	appNotFound := false
+	appNotFound, shellWords := false, 0
 	if gotMainStatus && mainStatus >= 400 {
-		if mainStatus != http.StatusNotFound || !servedAppShell(ctx, page, mainURL) {
+		if mainStatus == http.StatusNotFound {
+			shellWords, appNotFound = p.servedAppShell(ctx, mainURL)
+		}
+		if !appNotFound {
 			return nil, classifyHTTPStatus(mainStatus, url, "browser")
 		}
-		appNotFound = true
 	}
 
 	// Wait for the page to reach a stable DOM state. SPAs need longer — they
@@ -455,7 +458,7 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		title = strings.TrimSpace(v.Value.Str())
 	}
 
-	if appNotFound && (len(content) < 100 || looksNotFound(title, content)) {
+	if appNotFound && (len(content) < 100 || !appDrewPage(shellWords, title, content)) {
 		return nil, classifyHTTPStatus(http.StatusNotFound, url, "browser")
 	}
 	if len(content) < 100 {
@@ -512,15 +515,38 @@ func validateURLHost(ctx context.Context, rawURL string, allowPrivate bool) erro
 	return ValidateHost(ctx, u.Hostname(), allowPrivate)
 }
 
-// servedAppShell reports whether the response the page was built from is an
-// empty app shell.
-func servedAppShell(ctx context.Context, page *rod.Page, url string) bool {
-	loadCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+// servedAppShell requests the page again and reports whether the answer is an
+// empty app shell, and how many words it holds. The browser's own copy is gone
+// once a script in it moves to another address, so reading that one races.
+func (p *Pipeline) servedAppShell(ctx context.Context, url string) (int, bool) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	p := page.Context(loadCtx)
-	_ = p.WaitLoad()
-	body, err := p.GetResource(url)
-	return err == nil && isAppShell(string(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return 0, false
+	}
+	// The headers the HTML tier sends: some servers refuse or answer otherwise
+	// to a client that does not ask for a page.
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; web-researcher-mcp/1.0)")
+	req.Header.Set("Accept-Language", "en-US,en;q=0.5")
+	client, err := clientWithCookies(ctx, p.client)
+	if err != nil {
+		return 0, false
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		return 0, false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(p.config.MaxHTMLBytes)))
+	if err != nil {
+		return 0, false
+	}
+	return isAppShell(string(body))
 }
 
 func extractPageContent(page *rod.Page) (string, error) {

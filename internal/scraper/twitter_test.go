@@ -3,9 +3,11 @@ package scraper
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFormatTweetResult_Article covers the X Article (long-form) case where the
@@ -176,22 +178,70 @@ func TestFormatTweetResult_EngagementSignals(t *testing.T) {
 	}
 }
 
-// A post the API says is gone is not looked for on the page.
-func TestScrapeTwitterKeepsNotFound(t *testing.T) {
+// x.com answers 200 for missing posts and accounts, so the title decides.
+func TestXPage(t *testing.T) {
 	t.Parallel()
-	var hosts []string
-	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
-	p.client = &http.Client{Transport: stubTransport(func(r *http.Request) (*http.Response, error) {
-		hosts = append(hosts, r.URL.Host)
-		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
-	})}
-	_, err := p.scrapeTwitter(context.Background(), "https://x.com/golang/status/1", 1000)
-	var se *ScrapeError
-	if !errors.As(err, &se) || se.Kind != ErrNotFound {
-		t.Fatalf("err = %v, want not_found", err)
+	for title, gone := range map[string]bool{
+		"User Profile Not Found - X | 404 Error": true,
+		"Post Not Found - X | 404 Error":         true,
+		"Go (@golang) / X":                       false,
+		`jack on X: "404 not found" / X`:         false,
+	} {
+		res, err := xPage("https://x.com/a", &ScrapeResult{Title: title}, nil, nil)
+		var se *ScrapeError
+		if got := errors.As(err, &se) && se.Kind == ErrNotFound; got != gone || (res == nil) != gone {
+			t.Errorf("title %q: res %+v, err %v, want gone=%v", title, res, err, gone)
+		}
 	}
-	if len(hosts) != 1 || hosts[0] != "api.fxtwitter.com" {
-		t.Errorf("requests = %v, want only the API", hosts)
+}
+
+func TestXPageUnreadable(t *testing.T) {
+	t.Parallel()
+	apiGone := classifyHTTPStatus(404, "u", "fxtwitter")
+	blocked := classifyHTTPStatus(403, "u", "jina")
+	for url, want := range map[string]ErrorKind{
+		"https://x.com/a/status/1": ErrNotFound,
+		"https://x.com/a":          ErrBlocked,
+	} {
+		_, err := xPage(url, nil, blocked, apiGone)
+		var se *ScrapeError
+		if !errors.As(err, &se) || se.Kind != want {
+			t.Errorf("%s: err %v, want kind %v", url, err, want)
+		}
+	}
+}
+
+func TestXPageSignInScreen(t *testing.T) {
+	t.Parallel()
+	for _, title := range []string{"X - The Everything App / X", "X. It's what's happening / X"} {
+		_, err := xPage("https://x.com/golang/followers", &ScrapeResult{Title: title, Content: "See what's happening. Continue with phone"}, nil, nil)
+		var se *ScrapeError
+		if !errors.As(err, &se) || se.Kind != ErrBlocked {
+			t.Errorf("title %q: err = %v, want blocked", title, err)
+		}
+	}
+}
+
+// A route that falls back to the tier ladder must not need a second slot.
+func TestScrapeTwitterFallbackWithOneSlot(t *testing.T) {
+	t.Parallel()
+	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled, MaxConcurrency: 1})
+	p.client = &http.Client{Transport: stubTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.fxtwitter.com" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/markdown"}},
+			Body:       io.NopCloser(strings.NewReader("# Go\n\n## Posts\n\n- [notes](https://go.dev)\n\n**New** in the Go language.\n\n" + strings.Repeat("A post about the Go language. ", 10))),
+			Request:    r,
+		}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := p.Scrape(ctx, "https://x.com/golang", 1000)
+	if err != nil || res == nil || !strings.Contains(res.Content, "Go language") {
+		t.Fatalf("res %+v, err %v, want the page", res, err)
 	}
 }
 

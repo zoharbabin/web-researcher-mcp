@@ -172,7 +172,7 @@ type ScrapeOutput struct {
     Raw             bool      `json:"raw,omitempty"`  // true only in raw mode; omitted otherwise
     Authenticated   bool      `json:"authenticated,omitempty"` // true only when a saved site_login (cookies or browser profile) was used (#241, #775), which does not prove the session is still signed in; such results are never cached
     LoginRequired   bool      `json:"loginRequired,omitempty"` // true when the page looks like a sign-in page, not the content asked for (heuristic, #241); present only when site_login is available
-    PaywallSuspected bool     `json:"paywallSuspected,omitempty"` // true when the page is short (under ~400 words) and probably the free preview of a paywalled article, not the full text (heuristic); never set together with loginRequired
+    PaywallSuspected bool     `json:"paywallSuspected,omitempty"` // probably the free preview of a paywalled article, not the full text (heuristic, see Paywall signal); never set together with loginRequired
     LoginHint       string    `json:"loginHint,omitempty"`     // next step when loginRequired or paywallSuspected: call site_login (replace=true when a saved login was sent); the text says when to add use_login_window=true. Over HTTP, where only the login window exists, it says a login window opens on the machine running the server and that a `blocked_by_site` result means the site cannot be signed in there. Present only when site_login is available.
     ExtractedBy     string    `json:"extractedBy,omitempty"` // extraction tier: markdown|stealth|jina|html|browser|exa:cached|exa:crawled; omitted when unknown
     HTTPStatus      int       `json:"httpStatus,omitempty"`  // 404 when the server answered 404 but the app still drew a page
@@ -329,7 +329,7 @@ The byline fallback reads text like `Alicia Malone on 14 Sep, 2026` or `Septembe
 
 **Extraction provenance (`extractedBy`).** When known, the response names the tier that produced the content: `markdown`, `stealth`, `jina`, `html`, `browser`, `github:raw`/`github:contents-api`/`github:gist-api`, or — for the paid Exa fallback — `exa:cached` / `exa:crawled`. It lets a caller see whether content came from a free local tier or the metered Exa `/contents` API (Tier 5, present only when `EXA_API_KEY` is set). Omitted when unknown (e.g. document/YouTube routes).
 
-**Apps that answer 404 (`httpStatus`).** Some single-page apps answer 404 for their own deep links and then draw the page with scripts. The browser tier returns that page, with `httpStatus: 404`, when the response holds scripts and almost no text, and the drawn page does not say it was not found. Every other 404 is `not_found`.
+**Apps that answer 404 (`httpStatus`).** Some single-page apps answer 404 for their own deep links and then draw the page with scripts. The browser tier returns that page, with `httpStatus: 404`, when the response holds scripts and almost no text, and the drawn page does not say it was not found. If the response holds some text, the drawn page must also add at least 30 words. The check requests the page a second time. Every other 404 is `not_found`.
 
 **Content-volume signal (#358).** `wordCount` is emitted for every non-raw scrape and counts the words in the cleaned page after dedup. In full mode that is the whole page, not only the part you asked for, so a short last part is not flagged as thin. It is a cheap, deterministic proxy for how much prose came back. `extractionQuality` `empty` and `thin` are derived from it. When `wordCount` falls below ~150, `sparsityWarning` is added with a human-readable note that claim checks against this source may be unreliable. Both fields are omitted in raw mode. `verify_citation`, `audit_bibliography`, and `search_and_scrape` surface the same signal (see their sections below) so a caller can tell a thin stub from a genuinely well-supported claim check.
 
@@ -434,7 +434,8 @@ Raw responses are keyed like any other scrape: the cache key includes `mode` (so
       ├─ Recovers Cloudflare/JS-heavy pages the local HTTP tiers (a, b) cannot,
       │  without paying for the browser tier
       ├─ Keyless free tier; optional JINA_API_KEY only raises the rate limit
-      └─ If empty content or HTTP error → next tier
+      └─ If empty content, HTTP error, or the target answered Jina with status
+         400 or higher (data.httpStatus) → next tier
 
    d) Tier 3: HTML EXTRACTION via goquery (standard, ~500ms)
       ├─ Fetch page with standard Accept header
@@ -499,7 +500,7 @@ Later calls are served from the cache for 1 hour. Scrapes that use a saved `site
 - medium.com, dev.to
 - frontify.com, bsky.app, tiktok.com, threads.net
 
-Note: twitter.com and x.com are **not** in the SPA list — they use a dedicated FxTwitter API path, not the browser tier.
+Note: twitter.com and x.com are **not** in the SPA list. They try the FxTwitter API first. When it fails, including "not found", the normal tiers read the page, and x.com's own "not found" page becomes a `not_found` error, and its sign-in screen becomes a `blocked` error. If the page can't be read, the API's "not found" stands for a post, not for a profile.
 
 ### Cache
 - Key: SHA-256 of (`url` + `mode`), plus `max_length` in `raw` mode only. `full` mode caches the whole cleaned page (up to 2,000,000 bytes) and cuts it per request, so `offset` and `max_length` are not in the key
@@ -609,7 +610,7 @@ type SourceResult struct {
     DomainCategory    string        `json:"domainCategory,omitempty"`    // academic|legal|medical|financial|technical|general
     ExtractionQuality string        `json:"extractionQuality,omitempty"` // complete or partial — tier exhaustion, not content volume; see WordCount for that (#358)
     WordCount         int           `json:"wordCount,omitempty"`         // words extracted from this source (#358); below ~150 the source may be a paywall/bot-wall stub — see the summary's SparseSources count
-    PaywallSuspected  bool          `json:"paywallSuspected,omitempty"`  // short page (under ~400 words) that is probably the free preview of a paywalled article, not the full text; same heuristic as scrape_page (#888). Set even without `site_login`; only the top-level `loginHint` needs it
+    PaywallSuspected  bool          `json:"paywallSuspected,omitempty"`  // probably the free preview of a paywalled article, not the full text; same heuristic as scrape_page (#888). Set even without `site_login`; only the top-level `loginHint` needs it
     ClaimSignal       string        `json:"claimSignal,omitempty"`       // strongest claim-relevant sentence; present only when `claim` is set and matched (#66). English-keyword heuristic (#390): a miss on non-English source text means the heuristic didn't match, not that the source is confirmed unrelated
     KeySentences      []string      `json:"keySentences,omitempty"`      // top claim-relevant sentences in document order; present only with `claim`
 }
