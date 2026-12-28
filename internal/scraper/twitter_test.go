@@ -1,9 +1,13 @@
 package scraper
 
 import (
+	"context"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestFormatTweetResult_Article covers the X Article (long-form) case where the
@@ -206,3 +210,39 @@ func TestXPageUnreadable(t *testing.T) {
 		}
 	}
 }
+
+func TestXPageSignInScreen(t *testing.T) {
+	t.Parallel()
+	_, err := xPage("https://x.com/golang/followers", &ScrapeResult{Title: xSignInTitle, Content: "See what's happening. Continue with phone"}, nil, nil)
+	var se *ScrapeError
+	if !errors.As(err, &se) || se.Kind != ErrBlocked {
+		t.Fatalf("err = %v, want blocked", err)
+	}
+}
+
+// A route that falls back to the tier ladder must not need a second slot.
+func TestScrapeTwitterFallbackWithOneSlot(t *testing.T) {
+	t.Parallel()
+	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled, MaxConcurrency: 1})
+	p.client = &http.Client{Transport: stubTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "api.fxtwitter.com" {
+			return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/markdown"}},
+			Body:       io.NopCloser(strings.NewReader("# Go\n\n## Posts\n\n- [notes](https://go.dev)\n\n**New** in the Go language.\n\n" + strings.Repeat("A post about the Go language. ", 10))),
+			Request:    r,
+		}, nil
+	})}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	res, err := p.Scrape(ctx, "https://x.com/golang", 1000)
+	if err != nil || res == nil || !strings.Contains(res.Content, "Go language") {
+		t.Fatalf("res %+v, err %v, want the page", res, err)
+	}
+}
+
+type stubTransport func(*http.Request) (*http.Response, error)
+
+func (f stubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

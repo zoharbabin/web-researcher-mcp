@@ -410,12 +410,14 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	// before rather than guessing.
 	// The one exception is an app that answers 404 and then draws the page
 	// (appshell.go). The drawn page is checked again below.
-	appNotFound := false
+	appNotFound, shellWords := false, 0
 	if gotMainStatus && mainStatus >= 400 {
-		if mainStatus != http.StatusNotFound || !servedAppShell(ctx, page, mainURL) {
+		if mainStatus == http.StatusNotFound {
+			shellWords, appNotFound = servedAppShell(ctx, page, mainURL)
+		}
+		if !appNotFound {
 			return nil, classifyHTTPStatus(mainStatus, url, "browser")
 		}
-		appNotFound = true
 	}
 
 	// Wait for the page to reach a stable DOM state. SPAs need longer — they
@@ -455,7 +457,7 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		title = strings.TrimSpace(v.Value.Str())
 	}
 
-	if appNotFound && (len(content) < 100 || looksNotFound(title, content)) {
+	if appNotFound && !appDrewPage(shellWords, title, content) {
 		return nil, classifyHTTPStatus(http.StatusNotFound, url, "browser")
 	}
 	if len(content) < 100 {
@@ -513,14 +515,17 @@ func validateURLHost(ctx context.Context, rawURL string, allowPrivate bool) erro
 }
 
 // servedAppShell reports whether the response the page was built from is an
-// empty app shell.
-func servedAppShell(ctx context.Context, page *rod.Page, url string) bool {
+// empty app shell, and how many words that response holds.
+func servedAppShell(ctx context.Context, page *rod.Page, url string) (int, bool) {
 	loadCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	p := page.Context(loadCtx)
 	_ = p.WaitLoad()
 	body, err := p.GetResource(url)
-	return err == nil && isAppShell(string(body))
+	if err != nil {
+		return 0, false
+	}
+	return isAppShell(string(body))
 }
 
 func extractPageContent(page *rod.Page) (string, error) {

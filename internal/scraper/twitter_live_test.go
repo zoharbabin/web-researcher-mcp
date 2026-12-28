@@ -26,4 +26,8 @@ func TestScrapeTwitterProfileLive(t *testing.T) {
 	if !errors.As(err, &se) || se.Kind != ErrNotFound {
 		t.Fatalf("missing account: err = %v, want not_found", err)
 	}
+	res, err = p.scrapeTwitter(context.Background(), "https://x.com/golang/followers", 2000)
+	if !errors.As(err, &se) || se.Kind != ErrBlocked {
+		t.Fatalf("sign-in screen: res %+v, err = %v, want blocked", res, err)
+	}
 }

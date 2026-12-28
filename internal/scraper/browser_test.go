@@ -461,6 +461,8 @@ func TestScrapeBrowser404Apps(t *testing.T) {
 		{"app draws the page", shell(items), true},
 		{"app draws not found", shell("<main><h1>Page not found</h1>" + items + "</main>"), false},
 		{"app draws nothing", shell(""), false},
+		{"short error page with a script", "<html><body><main><p>Oops! The page you are looking for has been removed or is temporarily unavailable.</p></main><script>var a=1;</script></body></html>", false},
+		{"Chinese error page with a script", "<html><head><meta charset=\"utf-8\"></head><body><main><p>" + strings.Repeat("抱歉，您访问的页面不存在。", 8) + "</p></main><script>var a=1;</script></body></html>", false},
 		{"written error page with a script", "<html><body><main><p>" + strings.Repeat("We are sorry, this item was removed from the shop. ", 6) + "</p></main><script>var a=1;</script></body></html>", false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

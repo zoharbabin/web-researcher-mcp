@@ -438,6 +438,9 @@ func NewPipeline(cfg PipelineConfig) *Pipeline {
 	}
 }
 
+// fastSlotHeld marks a context whose caller already holds a fast-tier slot.
+type fastSlotHeld struct{}
+
 // acquireTier blocks until a slot is free in the semaphore pool for the given
 // tier name, or ctx is done, whichever happens first (#472). "browser" draws
 // from the small, dedicated browserSemaphore; every other tier name —
@@ -456,6 +459,9 @@ func NewPipeline(cfg PipelineConfig) *Pipeline {
 // semaphore acquired second still bounds total in-flight scrapes across every
 // tenant combined, exactly as before this change.
 func (p *Pipeline) acquireTier(ctx context.Context, tier string) (func(), error) {
+	if tier != "browser" && ctx.Value(fastSlotHeld{}) != nil {
+		return func() {}, nil
+	}
 	sem := p.semaphore
 	tenantSem := p.tenantSemaphore
 	if tier == "browser" {
@@ -546,7 +552,12 @@ func (p *Pipeline) scrape(ctx context.Context, rawURL string, maxLength int) (*S
 		if aerr != nil {
 			return nil, aerr
 		}
+		// The route's slot also covers any tiers it falls back to, which run one
+		// at a time. Taking a second one deadlocks when the pool is full.
+		outer := ctx
+		ctx = context.WithValue(ctx, fastSlotHeld{}, true)
 		result, err = nativeRoute()
+		ctx = outer
 		release()
 		// A document-suffixed URL (.pdf/.docx/.pptx) is not always what it
 		// claims: some publishers 30x a legacy document link through a
@@ -1136,7 +1147,12 @@ func (p *Pipeline) scrapeRaw(ctx context.Context, rawURL string, maxLength int) 
 		if aerr != nil {
 			return nil, aerr
 		}
+		// The route's slot also covers any tiers it falls back to, which run one
+		// at a time. Taking a second one deadlocks when the pool is full.
+		outer := ctx
+		ctx = context.WithValue(ctx, fastSlotHeld{}, true)
 		result, err = nativeRoute()
+		ctx = outer
 		release()
 		// Same document/HTML mismatch fallback as Scrape (#631).
 		if isDocRoute && needsDocFallback(result, err) {

@@ -49,12 +49,19 @@ func (p *Pipeline) scrapeTwitter(ctx context.Context, url string, maxLength int)
 // missing post or account.
 var xNotFoundTitleRe = regexp.MustCompile(`(?i)\b(profile|post) not found - x\b`)
 
-// xPage turns x.com's drawn "not found" page into a not_found error. When the
-// page can't be read, the API's "not found" still stands for a post, but not
-// for an account.
+// xSignInTitle is the title of the screen x.com shows a signed-out visitor in
+// place of a page it won't show them.
+const xSignInTitle = "X - The Everything App / X"
+
+// xPage turns x.com's drawn "not found" page into a not_found error, and its
+// sign-in screen into a blocked one. When the page can't be read, the API's
+// "not found" still stands for a post, but not for an account.
 func xPage(url string, page *ScrapeResult, err, apiErr error) (*ScrapeResult, error) {
 	if err == nil && page != nil && xNotFoundTitleRe.MatchString(page.Title) {
 		return nil, classifyHTTPStatus(http.StatusNotFound, url, "browser")
+	}
+	if err == nil && page != nil && page.Title == xSignInTitle && strings.Contains(page.Content, "Continue with") {
+		return nil, blockedError(url, "browser", nil, "x.com shows this page to signed-in users only")
 	}
 	var se *ScrapeError
 	if err != nil && twitterTweetRegex.MatchString(url) && errors.As(apiErr, &se) && se.Kind == ErrNotFound {
