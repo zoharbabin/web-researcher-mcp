@@ -30,7 +30,7 @@ When you ask your AI assistant to search or read a page, here is exactly what ha
 | Your search query | Directly to the search provider you configured (Google, Brave, etc.) | The search provider — not us |
 | Your API keys | Stored locally on your machine, sent only to the respective provider | Only the provider — never us |
 | Search results | Returned to your machine and cached locally | Only you |
-| Scraped page content | Fetched from the website to your machine. Pages the local tiers cannot read are also tried through Jina Reader (the page URL goes to r.jina.ai; turn off with `JINA_READER_DISABLED=true`). x.com and twitter.com URLs go to FxTwitter and xcancel. If you set `EXA_API_KEY`, Exa is a last-resort extractor | You, plus Jina, FxTwitter/xcancel and Exa for pages routed through them |
+| Scraped page content | Fetched from the website to your machine. Pages the local tiers cannot read are also tried through Jina Reader (the page URL goes to r.jina.ai; turn off with `JINA_READER_DISABLED=true`). x.com and twitter.com URLs go to FxTwitter first. If you set `EXA_API_KEY`, Exa is a last-resort extractor | You, plus Jina, FxTwitter and Exa for pages routed through them |
 | Local cache | Stored on your device, optionally encrypted (AES-256) | Only you |
 
 A binary install with no Chrome, Chromium or Edge also downloads Chrome for Testing from Google, and checks daily for a newer one while using it. Google sees your IP address, as for any download. Nothing about your research is sent. `CHROME_AUTO_DOWNLOAD=false` turns it off.
@@ -80,7 +80,7 @@ When you search, your query goes directly to whichever provider you configured. 
 | Internet Archive | The page URL being archived (`archive_source`) or looked up for an archived copy (link checks in `audit_bibliography` and `verify_citation`) | [archive.org/about/terms.php](https://archive.org/about/terms.php) |
 | You.com | Your query, your API key (only when the `youcom` provider is configured) | [you.com/privacy-policy](https://you.com/privacy-policy) |
 | Jina Reader | The page URL being read (on by default; `JINA_READER_DISABLED=true` stops it) | [jina.ai/legal](https://jina.ai/legal) |
-| FxTwitter / xcancel | x.com and twitter.com URLs you scrape | No policy link |
+| FxTwitter | x.com and twitter.com URLs you scrape | No policy link |
 | Wikidata | A brand name (`verify_recommendation`) | [wikimediafoundation.org/about/policies/privacy-policy](https://wikimediafoundation.org/about/policies/privacy-policy) |
 | crt.sh, Wayback CDX | A domain (`company_recon`) | No policy link |
 | doi.org | A DOI (`verify_citation`) | [doi.org/hs_privacy.html](https://doi.org/hs_privacy.html) |

@@ -2048,6 +2048,7 @@ class ScrapePageResponse:
     forumSignals: Optional[ForumSignals] = None
     githubTrustSignals: Optional[GithubTrustSignals] = None
     highlights: list[ScrapePageHighlight] = field(default_factory=list)
+    httpStatus: Optional[int] = None
     loginHint: Optional[str] = None
     loginRequired: Optional[bool] = None
     matches: list[ScrapePageMatch] = field(default_factory=list)
@@ -2089,6 +2090,7 @@ class ScrapePageResponse:
             forumSignals=ForumSignals.from_dict(d.get('forumSignals')) if d.get('forumSignals') else None,
             githubTrustSignals=GithubTrustSignals.from_dict(d.get('githubTrustSignals')) if d.get('githubTrustSignals') else None,
             highlights=[ScrapePageHighlight.from_dict(i) for i in (d.get('highlights') or [])],
+            httpStatus=d.get('httpStatus'),
             loginHint=d.get('loginHint'),
             loginRequired=d.get('loginRequired'),
             matches=[ScrapePageMatch.from_dict(i) for i in (d.get('matches') or [])],

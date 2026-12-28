@@ -14,6 +14,14 @@ var paywalledPublishers = []string{
 // run far longer.
 const PaywallPreviewMaxWords = 400
 
+// paywallCue is the prompt publishers put under a free preview. A page read
+// with a subscription does not carry it. paywallCueMaxWords keeps a long page
+// that only mentions it from being flagged.
+const (
+	paywallCue         = "already a subscriber?"
+	paywallCueMaxWords = 1500
+)
+
 // PaywallSuspected reports whether a thin page is probably the free preview of
 // a paywalled article, not the article. words is the word count of the page as
 // delivered.
@@ -22,14 +30,25 @@ const PaywallPreviewMaxWords = 400
 // (sig.AccessibleForFree) says false for a paywalled page and true for a free
 // one. Without that markup, which some extraction tiers strip, a thin page from
 // a known paywalled publisher counts. A page of PaywallPreviewMaxWords words or
-// more is never a preview. It is a heuristic: a prompt to check, not proof.
-func PaywallSuspected(rawURL string, words int, sig StructuredSignals) bool {
+// more is a preview only when it carries paywallCue. It is a heuristic: a
+// prompt to check, not proof.
+func PaywallSuspected(rawURL, text string, words int, sig StructuredSignals) bool {
+	free := sig.AccessibleForFree != nil && *sig.AccessibleForFree
+	// Menus and related links can push a preview past the word limit, so the
+	// sign-in prompt under it counts too.
+	if !free && words < paywallCueMaxWords && isPaywalledPublisher(rawURL) && strings.Contains(strings.ToLower(text), paywallCue) {
+		return true
+	}
 	if words >= PaywallPreviewMaxWords {
 		return false
 	}
 	if sig.AccessibleForFree != nil {
-		return !*sig.AccessibleForFree
+		return !free
 	}
+	return isPaywalledPublisher(rawURL)
+}
+
+func isPaywalledPublisher(rawURL string) bool {
 	host := classifyHost(rawURL)
 	for _, h := range paywalledPublishers {
 		if host == h || strings.HasSuffix(host, "."+h) {

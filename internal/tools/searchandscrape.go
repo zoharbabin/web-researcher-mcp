@@ -606,7 +606,7 @@ func buildSourcesStructured(results []scrapeResult, query, claim string, filterB
 			WordCount:      r.wordCount,
 			PublishedAt:    r.publishedAt,
 		}
-		src.PaywallSuspected = content.PaywallSuspected(r.url, r.wordCount, r.structured.Signals())
+		src.PaywallSuspected = content.PaywallSuspected(r.url, r.content, r.wordCount, r.structured.Signals())
 		if r.partial {
 			src.ExtractionQuality = "partial"
 		} else {
