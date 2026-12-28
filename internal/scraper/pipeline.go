@@ -152,6 +152,9 @@ type ScrapeResult struct {
 	SiteName    string
 	PublishDate string
 	Truncated   bool
+	// HTTPStatus is 404 when the server answered 404 and the app still drew a
+	// page, which the browser tier returned. 0 otherwise.
+	HTTPStatus int
 	// Partial is true when the fallback returned the best-effort result across
 	// all tiers but none produced confidently-complete content. Informational;
 	// never blocks or errors. False for direct-router results (youtube/twitter/document).

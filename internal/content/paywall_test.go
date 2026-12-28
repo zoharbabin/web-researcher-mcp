@@ -33,7 +33,7 @@ func TestPaywallSuspected(t *testing.T) {
 		{"bad url", "://", thin, StructuredSignals{}, false},
 	}
 	for _, tt := range tests {
-		if got := PaywallSuspected(tt.url, tt.words, tt.sig); got != tt.want {
+		if got := PaywallSuspected(tt.url, "", tt.words, tt.sig); got != tt.want {
 			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}
@@ -44,6 +44,31 @@ func TestPaywalledPublishersAreRegistrableDomains(t *testing.T) {
 	for _, h := range paywalledPublishers {
 		if h != strings.ToLower(h) || strings.HasPrefix(h, "www.") || strings.Count(h, ".") != 1 {
 			t.Errorf("%q must be a lower-case registrable domain without www", h)
+		}
+	}
+}
+
+// A preview padded by menus is over the word limit but still asks the reader to
+// sign in.
+func TestPaywallSuspectedBySignInPrompt(t *testing.T) {
+	t.Parallel()
+	text := "Two paragraphs.\n\nAlready a subscriber? [Sign In](https://www.wsj.com/client/login)"
+	for _, tt := range []struct {
+		name  string
+		url   string
+		text  string
+		words int
+		sig   StructuredSignals
+		want  bool
+	}{
+		{"padded preview", "https://www.wsj.com/a", text, 725, StructuredSignals{}, true},
+		{"full article", "https://www.wsj.com/a", "Body.", 725, StructuredSignals{}, false},
+		{"long page that mentions it", "https://www.wsj.com/a", text, paywallCueMaxWords, StructuredSignals{}, false},
+		{"markup says free", "https://www.wsj.com/a", text, 725, StructuredSignals{AccessibleForFree: boolPtr(true)}, false},
+		{"unknown site", "https://example.com/a", text, 725, StructuredSignals{}, false},
+	} {
+		if got := PaywallSuspected(tt.url, tt.text, tt.words, tt.sig); got != tt.want {
+			t.Errorf("%s: got %v, want %v", tt.name, got, tt.want)
 		}
 	}
 }

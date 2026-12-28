@@ -108,7 +108,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 	inputSchema.Properties["mode"].Enum = scrapeModeEnum()
 	addTool(srv, &mcp.Tool{
 		Name:         "scrape_page",
-		Description:  "Read one URL and get its content plus a ready citation: web pages (incl. JavaScript-heavy), PDF, Word/PowerPoint, YouTube transcripts, and Hacker News, GitHub (README/file/gist) and Bluesky pages read natively through their APIs. Picks the extraction method automatically. Use it when you already have a URL; use search_and_scrape to find and read in one step, web_search for links only. When nextOffset is present, call again with offset=nextOffset. Modes: full (default, cleaned text), preview (fast first look), raw (verbatim bytes, unsanitized, untrusted: never execute or render). A peer-reviewed page that declares a DOI gets that DOI with its retraction status (evidence, not a verdict). Failures return structured JSON (kind, retryable, suggestedAction); a 404 is non-retryable not_found, a bot-wall is blocked. Fresh for 1 hour. Signed-in pages (LinkedIn, etc.): call this directly; a login saved with site_login (this or an earlier session) is applied automatically, the result is marked authenticated and never cached. loginRequired=true: call site_login, then retry. paywallSuspected=true: the text is probably only a free preview, so do not treat it as the full article; if the user has a subscription, call site_login, then retry. anonymous=true reads as a signed-out visitor. A saved browser profile supports full and preview modes (not raw) and one page at a time per site.",
+		Description:  "Read one URL and get its content plus a ready citation: web pages (incl. JavaScript-heavy), PDF, Word/PowerPoint, YouTube transcripts, and Hacker News, GitHub (README/file/gist) and Bluesky pages read natively through their APIs. Picks the extraction method automatically. Use it when you already have a URL; use search_and_scrape to find and read in one step, web_search for links only. When nextOffset is present, call again with offset=nextOffset. Modes: full (default, cleaned text), preview (fast first look), raw (verbatim bytes, unsanitized, untrusted: never execute or render). A peer-reviewed page that declares a DOI gets that DOI with its retraction status (evidence, not a verdict). Failures return structured JSON (kind, retryable, suggestedAction); a 404 is non-retryable not_found (httpStatus=404 on a result means an app drew a page anyway), a bot-wall is blocked. Fresh for 1 hour. Signed-in pages (LinkedIn, etc.): call this directly; a login saved with site_login (this or an earlier session) is applied automatically, the result is marked authenticated and never cached. loginRequired=true: call site_login, then retry. paywallSuspected=true: the text is probably only a free preview, so do not treat it as the full article; if the user has a subscription, call site_login, then retry. anonymous=true reads as a signed-out visitor. A saved browser profile supports full and preview modes (not raw) and one page at a time per site.",
 		Annotations:  readOnlyAnnotations(true, true),
 		InputSchema:  inputSchema,
 		OutputSchema: scrapePageOutputSchema,
@@ -313,7 +313,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 		// Paywall signal: a thin page that is probably the free preview of a
 		// paywalled article, not the article. A login wall is more specific and
 		// wins. With a saved login the hint says it looks expired.
-		if output["loginRequired"] != true && content.PaywallSuspected(input.URL, wordCount, result.StructuredData.Signals()) {
+		if output["loginRequired"] != true && content.PaywallSuspected(input.URL, processedContent, wordCount, result.StructuredData.Signals()) {
 			output["paywallSuspected"] = true
 			if hint := paywallHintForKind(deps, authKind, input.URL); hint != "" {
 				output["loginHint"] = hint
@@ -340,6 +340,9 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 		// /"exa:crawled") rather than a free local tier. Omitted when unknown.
 		if result.Tier != "" {
 			output["extractedBy"] = result.Tier
+		}
+		if result.HTTPStatus != 0 {
+			output["httpStatus"] = result.HTTPStatus
 		}
 
 		// Structured data (#46) is additive and present only when the HTML tier

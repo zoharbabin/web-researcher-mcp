@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -441,5 +442,68 @@ func TestBrowserBlocksRedirectToBlockedHost(t *testing.T) {
 	_, err := p.scrapeBrowser(ctx, srv.URL+"/", 5000, false)
 	if err == nil || !strings.Contains(err.Error(), "BLOCKED_BY_CLIENT") {
 		t.Fatalf("err = %v, want the redirect refused by the guard", err)
+	}
+}
+
+// An app that answers 404 for its own deep link and then draws the page is read
+// like a person reads it. A drawn or written not-found page is still not_found.
+func TestScrapeBrowser404Apps(t *testing.T) {
+	skipIfNoChrome(t)
+	shell := func(draw string) string {
+		return `<html><head><title>Shop</title></head><body><noscript>You need JavaScript.</noscript><div id="root"></div><script>` +
+			`document.getElementById("root").innerHTML = "` + draw + `";</script></body></html>`
+	}
+	items := "<main><p>" + strings.Repeat("Blue backpack with two pockets and a laptop sleeve. ", 6) + "</p></main>"
+	for _, tt := range []struct {
+		name, body string
+		found      bool
+	}{
+		{"app draws the page", shell(items), true},
+		{"app draws not found", shell("<main><h1>Page not found</h1>" + items + "</main>"), false},
+		{"app draws nothing", shell(""), false},
+		{"written error page with a script", "<html><body><main><p>" + strings.Repeat("We are sorry, this item was removed from the shop. ", 6) + "</p></main><script>var a=1;</script></body></html>", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			resetPool(t)
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/html")
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer ts.Close()
+
+			p := NewPipeline(PipelineConfig{AllowPrivateIPs: true, ChromeNoSandbox: os.Getenv("CI") != "" && runtime.GOOS == "linux"})
+			res, err := p.scrapeBrowser(context.Background(), ts.URL+"/inventory.html", 10000, false)
+			if tt.found {
+				if err != nil || res == nil || res.HTTPStatus != http.StatusNotFound || !strings.Contains(res.Content, "backpack") {
+					t.Fatalf("res %+v, err %v, want the drawn page marked 404", res, err)
+				}
+				return
+			}
+			var se *ScrapeError
+			if !errors.As(err, &se) || se.Kind != ErrNotFound {
+				t.Fatalf("res %+v, err %v, want not_found", res, err)
+			}
+		})
+	}
+}
+
+// A page with no <title> must not wait for one.
+func TestScrapeBrowserNoTitleDoesNotStall(t *testing.T) {
+	skipIfNoChrome(t)
+	resetPool(t)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte("<html><body><p>short</p></body></html>"))
+	}))
+	defer ts.Close()
+
+	p := NewPipeline(PipelineConfig{AllowPrivateIPs: true, ChromeNoSandbox: os.Getenv("CI") != "" && runtime.GOOS == "linux"})
+	start := time.Now()
+	if _, err := p.scrapeBrowser(context.Background(), ts.URL, 10000, false); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 20*time.Second {
+		t.Fatalf("took %s, want no wait for a missing title", took)
 	}
 }

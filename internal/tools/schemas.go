@@ -239,6 +239,7 @@ var scrapePageOutputSchema = map[string]any{
 		"loginHint":         map[string]any{"type": "string", "description": "Call site_login (replace=true if a saved login was sent); text says when to add use_login_window=true."},
 		"paywallSuspected":  map[string]any{"type": "boolean", "description": "Short page (under ~400 words) that is likely a paywalled article's free preview (heuristic). With a saved login, the login may have expired."},
 		"extractedBy":       map[string]any{"type": "string", "description": "Extraction tier used; omitted when unknown."},
+		"httpStatus":        map[string]any{"type": "integer", "description": "404 when the server answered 404 but the app still drew a page. Check it is the page asked for. Otherwise omitted."},
 		"citation": map[string]any{
 			"type": "object",
 			"properties": map[string]any{

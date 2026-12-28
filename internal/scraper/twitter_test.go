@@ -1,6 +1,9 @@
 package scraper
 
 import (
+	"context"
+	"errors"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -172,3 +175,26 @@ func TestFormatTweetResult_EngagementSignals(t *testing.T) {
 		t.Errorf("views missing from content: %q", res.Content)
 	}
 }
+
+// A post the API says is gone is not looked for on the page.
+func TestScrapeTwitterKeepsNotFound(t *testing.T) {
+	t.Parallel()
+	var hosts []string
+	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
+	p.client = &http.Client{Transport: stubTransport(func(r *http.Request) (*http.Response, error) {
+		hosts = append(hosts, r.URL.Host)
+		return &http.Response{StatusCode: http.StatusNotFound, Body: http.NoBody, Header: http.Header{}, Request: r}, nil
+	})}
+	_, err := p.scrapeTwitter(context.Background(), "https://x.com/golang/status/1", 1000)
+	var se *ScrapeError
+	if !errors.As(err, &se) || se.Kind != ErrNotFound {
+		t.Fatalf("err = %v, want not_found", err)
+	}
+	if len(hosts) != 1 || hosts[0] != "api.fxtwitter.com" {
+		t.Errorf("requests = %v, want only the API", hosts)
+	}
+}
+
+type stubTransport func(*http.Request) (*http.Response, error)
+
+func (f stubTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

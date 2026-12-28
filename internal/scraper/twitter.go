@@ -39,35 +39,13 @@ func (p *Pipeline) scrapeTwitter(ctx context.Context, url string, maxLength int)
 	if fxErr == nil && result != nil {
 		return result, nil
 	}
-
-	result, xcErr := p.scrapeViaXCancel(ctx, url, maxLength)
-	if xcErr == nil && result != nil {
-		return result, nil
+	// A post or profile the API says is gone stays gone.
+	var se *ScrapeError
+	if errors.As(fxErr, &se) && se.Kind == ErrNotFound {
+		return nil, se
 	}
-
-	// Propagate the MOST informative error (e.g. ErrNotFound for a deleted tweet)
-	// rather than the first ScrapeError found or always masking with ErrBlocked.
-	// scrapeKindPriority ranks definitiveness so an authoritative 404 from one
-	// tier wins over a transient ErrNetwork timeout from the other.
-	var best *ScrapeError
-	for _, candidate := range []error{fxErr, xcErr} {
-		var se *ScrapeError
-		if candidate != nil && errors.As(candidate, &se) {
-			if best == nil || scrapeKindPriority(se.Kind) > scrapeKindPriority(best.Kind) {
-				best = se
-			}
-		}
-	}
-	if best != nil {
-		return nil, best
-	}
-
-	return nil, &ScrapeError{
-		Kind:    ErrBlocked,
-		Message: fmt.Sprintf("twitter scrape failed for %s: FXTwitter and XCancel both unavailable", url),
-		URL:     url,
-		Tier:    "twitter",
-	}
+	// Otherwise read the page itself, as a signed-out visitor would.
+	return p.scrapeWithTieredFallback(ctx, url, maxLength)
 }
 
 func (p *Pipeline) scrapeViaFxTwitter(ctx context.Context, rawURL string, maxLength int) (*ScrapeResult, error) {
@@ -267,31 +245,6 @@ func formatProfileResult(rawURL string, user map[string]any, maxLength int) *Scr
 		Title:       fmt.Sprintf("%s (@%s)", displayName, username),
 		Author:      displayName,
 	}
-}
-
-func (p *Pipeline) scrapeViaXCancel(ctx context.Context, rawURL string, maxLength int) (*ScrapeResult, error) {
-	// Rewrite x.com or twitter.com to xcancel.com
-	rewritten := rawURL
-	rewritten = strings.Replace(rewritten, "://x.com/", "://xcancel.com/", 1)
-	rewritten = strings.Replace(rewritten, "://twitter.com/", "://xcancel.com/", 1)
-	rewritten = strings.Replace(rewritten, "://www.x.com/", "://xcancel.com/", 1)
-	rewritten = strings.Replace(rewritten, "://www.twitter.com/", "://xcancel.com/", 1)
-
-	if rewritten == rawURL {
-		return nil, fmt.Errorf("failed to rewrite twitter URL to xcancel: %s", rawURL)
-	}
-
-	result, err := p.scrapeWithTieredFallback(ctx, rewritten, maxLength)
-	if err != nil {
-		return nil, err
-	}
-
-	// Restore original URL in result
-	result.URL = rawURL
-	if result.ContentType == "" || result.ContentType == "html" {
-		result.ContentType = "twitter"
-	}
-	return result, nil
 }
 
 // jsonNumber extracts a number from a JSON value and formats it as a string.

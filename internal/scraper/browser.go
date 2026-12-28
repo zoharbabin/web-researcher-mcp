@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net/http"
 	neturl "net/url"
 	"strings"
 	"sync"
@@ -375,11 +376,13 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	// committed, mirroring the same pattern Page.Reload() already uses to
 	// detect navigation completion.
 	var mainStatus int
+	var mainURL string
 	var gotMainStatus bool
 	waitNav := page.EachEvent(
 		func(e *proto.NetworkResponseReceived) bool {
 			if e.Type == proto.NetworkResourceTypeDocument && e.FrameID == page.FrameID && e.Response != nil {
 				mainStatus = e.Response.Status
+				mainURL = e.Response.URL
 				gotMainStatus = true
 			}
 			return false
@@ -405,8 +408,14 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	// document's responseReceived event never fired (rare CDP timing edge) —
 	// in that case there is no signal either way, so extraction proceeds as
 	// before rather than guessing.
+	// The one exception is an app that answers 404 and then draws the page
+	// (appshell.go). The drawn page is checked again below.
+	appNotFound := false
 	if gotMainStatus && mainStatus >= 400 {
-		return nil, classifyHTTPStatus(mainStatus, url, "browser")
+		if mainStatus != http.StatusNotFound || !servedAppShell(ctx, page, mainURL) {
+			return nil, classifyHTTPStatus(mainStatus, url, "browser")
+		}
+		appNotFound = true
 	}
 
 	// Wait for the page to reach a stable DOM state. SPAs need longer — they
@@ -439,15 +448,18 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		return nil, err
 	}
 
-	if len(content) < 100 {
-		return nil, nil
+	// Eval, not page.Element("title"): Element waits for a missing node until the
+	// context ends.
+	var title string
+	if v, err := page.Eval(`() => document.title`); err == nil {
+		title = strings.TrimSpace(v.Value.Str())
 	}
 
-	var title string
-	if el, err := page.Element("title"); err == nil && el != nil {
-		if t, err := el.Text(); err == nil {
-			title = strings.TrimSpace(t)
-		}
+	if appNotFound && (len(content) < 100 || looksNotFound(title, content)) {
+		return nil, classifyHTTPStatus(http.StatusNotFound, url, "browser")
+	}
+	if len(content) < 100 {
+		return nil, nil
 	}
 
 	truncated := false
@@ -467,6 +479,9 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		ContentType: "html",
 		Title:       title,
 		Truncated:   truncated,
+	}
+	if appNotFound {
+		res.HTTPStatus = http.StatusNotFound
 	}
 
 	// Raw mode's "unfiltered" bytes for this tier are the rendered DOM
@@ -495,6 +510,17 @@ func validateURLHost(ctx context.Context, rawURL string, allowPrivate bool) erro
 		return err
 	}
 	return ValidateHost(ctx, u.Hostname(), allowPrivate)
+}
+
+// servedAppShell reports whether the response the page was built from is an
+// empty app shell.
+func servedAppShell(ctx context.Context, page *rod.Page, url string) bool {
+	loadCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	p := page.Context(loadCtx)
+	_ = p.WaitLoad()
+	body, err := p.GetResource(url)
+	return err == nil && isAppShell(string(body))
 }
 
 func extractPageContent(page *rod.Page) (string, error) {
