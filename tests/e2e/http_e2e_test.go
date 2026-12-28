@@ -26,8 +26,9 @@ import (
 //
 // These tests are network-free by construction: CHROME_PATH=disabled keeps the
 // browser tier off the test host, and the only tool exercised (web_search) is
+// pointed at a loopback address, which the server refuses to call. It is
 // asserted for transport success, not provider results, so no API keys or
-// outbound calls are required.
+// outbound calls are needed.
 // stderrTailBytes bounds the server log a harness keeps for failure messages.
 // The server logs several hundred bytes per request, so an unbounded buffer
 // exhausts the runner's memory during the soak test.
@@ -101,6 +102,11 @@ func newHTTPHarness(t *testing.T, extraEnv ...string) *httpHarness {
 
 	env := append([]string{
 		"CHROME_PATH=disabled", // host has no Chromium; keep tests network-free
+		// Without this, web_search reaches a real search engine and can
+		// outlast the client timeout.
+		"SEARCH_PROVIDER=searxng",
+		"SEARXNG_URL=http://127.0.0.1:1",
+		"SEARCH_ROUTING=",
 		fmt.Sprintf("PORT=%d", port),
 	}, extraEnv...)
 
