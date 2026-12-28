@@ -459,8 +459,10 @@ func TestScrapeBrowser404Apps(t *testing.T) {
 		found      bool
 	}{
 		{"app draws the page", shell(items), true},
+		{"app draws a small page", shell("<main><h1>Your cart</h1><p>Quantity and description of each item. Continue shopping or go on to checkout when you are ready to pay.</p></main>"), true},
 		{"app draws not found", shell("<main><h1>Page not found</h1>" + items + "</main>"), false},
 		{"app draws nothing", shell(""), false},
+		{"minified error page with a menu", "<html><body><nav>" + strings.Repeat("<a href=/x>Home</a><a href=/y>Our shop</a>", 12) + "</nav><main><p>Diese Seite wurde leider entfernt.</p></main><script>var a=1;</script></body></html>", false},
 		{"short error page with a script", "<html><body><main><p>Oops! The page you are looking for has been removed or is temporarily unavailable.</p></main><script>var a=1;</script></body></html>", false},
 		{"Chinese error page with a script", "<html><head><meta charset=\"utf-8\"></head><body><main><p>" + strings.Repeat("抱歉，您访问的页面不存在。", 8) + "</p></main><script>var a=1;</script></body></html>", false},
 		{"written error page with a script", "<html><body><main><p>" + strings.Repeat("We are sorry, this item was removed from the shop. ", 6) + "</p></main><script>var a=1;</script></body></html>", false},
@@ -477,7 +479,7 @@ func TestScrapeBrowser404Apps(t *testing.T) {
 			p := NewPipeline(PipelineConfig{AllowPrivateIPs: true, ChromeNoSandbox: os.Getenv("CI") != "" && runtime.GOOS == "linux"})
 			res, err := p.scrapeBrowser(context.Background(), ts.URL+"/inventory.html", 10000, false)
 			if tt.found {
-				if err != nil || res == nil || res.HTTPStatus != http.StatusNotFound || !strings.Contains(res.Content, "backpack") {
+				if err != nil || res == nil || res.HTTPStatus != http.StatusNotFound || res.Content == "" {
 					t.Fatalf("res %+v, err %v, want the drawn page marked 404", res, err)
 				}
 				return
@@ -507,5 +509,29 @@ func TestScrapeBrowserNoTitleDoesNotStall(t *testing.T) {
 	}
 	if took := time.Since(start); took > 20*time.Second {
 		t.Fatalf("took %s, want no wait for a missing title", took)
+	}
+}
+
+// Some static hosts answer 404 with a script that moves to the app's own page,
+// which throws the 404 response away.
+func TestScrapeBrowser404Redirect(t *testing.T) {
+	skipIfNoChrome(t)
+	resetPool(t)
+	items := strings.Repeat("Blue backpack with two pockets and a laptop sleeve. ", 6)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path == "/inventory.html" {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`<html><head><script>location.replace("/");</script></head><body></body></html>`))
+			return
+		}
+		_, _ = w.Write([]byte(`<html><body><div id="root"></div><script>document.getElementById("root").innerHTML="<main><p>` + items + `</p></main>";</script></body></html>`))
+	}))
+	defer ts.Close()
+
+	p := NewPipeline(PipelineConfig{AllowPrivateIPs: true, ChromeNoSandbox: os.Getenv("CI") != "" && runtime.GOOS == "linux"})
+	res, err := p.scrapeBrowser(context.Background(), ts.URL+"/inventory.html", 10000, false)
+	if err != nil || res == nil || res.HTTPStatus != http.StatusNotFound || !strings.Contains(res.Content, "backpack") {
+		t.Fatalf("res %+v, err %v, want the drawn page marked 404", res, err)
 	}
 }

@@ -213,10 +213,12 @@ func TestXPageUnreadable(t *testing.T) {
 
 func TestXPageSignInScreen(t *testing.T) {
 	t.Parallel()
-	_, err := xPage("https://x.com/golang/followers", &ScrapeResult{Title: xSignInTitle, Content: "See what's happening. Continue with phone"}, nil, nil)
-	var se *ScrapeError
-	if !errors.As(err, &se) || se.Kind != ErrBlocked {
-		t.Fatalf("err = %v, want blocked", err)
+	for _, title := range []string{"X - The Everything App / X", "X. It's what's happening / X"} {
+		_, err := xPage("https://x.com/golang/followers", &ScrapeResult{Title: title, Content: "See what's happening. Continue with phone"}, nil, nil)
+		var se *ScrapeError
+		if !errors.As(err, &se) || se.Kind != ErrBlocked {
+			t.Errorf("title %q: err = %v, want blocked", title, err)
+		}
 	}
 }
 
