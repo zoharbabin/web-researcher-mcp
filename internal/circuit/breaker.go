@@ -109,19 +109,39 @@ func (b *Breaker) Execute(fn func() error) error {
 		}
 		return ErrCircuitOpen
 	}
-
+	mark := b.Mark()
 	err := fn()
+	b.Record(mark, err)
+	return err
+}
 
+// Mark is the epoch a call starts in. Take it before the call and give it to
+// Record with the outcome.
+func (b *Breaker) Mark() uint64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.epoch
+}
 
+// Record counts the outcome of a call that began at mark. An outcome from
+// before the latest epoch change is dropped: it says nothing about the world
+// as it is now. So is one that arrives while the breaker is open: a call that
+// began earlier must not close it, or move its cooldown.
+func (b *Breaker) Record(mark uint64, err error) {
+	if b.config.Epoch != nil {
+		// Read outside the lock: it may take a moment.
+		b.moveTo(b.config.Epoch())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if mark != b.epoch || b.state == StateOpen {
+		return
+	}
 	if err != nil {
 		b.onFailure(err)
-		return err
+		return
 	}
-
 	b.onSuccess()
-	return nil
 }
 
 // Ready reports whether the breaker currently permits a request: always true
@@ -170,7 +190,8 @@ func (b *Breaker) allowRequest() bool {
 	return false
 }
 
-// moveTo closes the breaker when the epoch has changed.
+// moveTo closes the breaker when the epoch has moved on. An older reading that
+// arrives late is ignored: the epoch never goes back.
 func (b *Breaker) moveTo(epoch uint64) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -178,7 +199,7 @@ func (b *Breaker) moveTo(epoch uint64) bool {
 		b.epoch, b.epochSeen = epoch, true
 		return false
 	}
-	if epoch == b.epoch {
+	if epoch <= b.epoch {
 		return false
 	}
 	b.epoch = epoch

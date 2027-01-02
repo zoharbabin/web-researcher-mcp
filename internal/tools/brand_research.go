@@ -203,12 +203,18 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 		}
 		// Unless the caller named an internal site (ALLOW_PRIVATE_HOSTS), nothing
 		// this call finds may lead to one.
-		if input.URL == "" || !scraper.ListedURL("https://"+domain) {
+		listed := scraper.ListedURL("https://" + domain)
+		if input.URL == "" || !listed {
 			ctx = scraper.FoundElsewhere(ctx)
 		}
 
-		// Cache lookup.
+		// Cache lookup. A listed site that was found by name is read without
+		// its own pages, so that answer is kept apart from the one for a call
+		// that named the site.
 		cacheKey := brandCacheKey(domain, depth) + deps.Scraper.PolicyTag()
+		if listed && input.URL == "" {
+			cacheKey += "|by-name"
+		}
 		if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok && meta != nil {
 			var res brandResearchResult
 			if err := json.Unmarshal(cached, &res); err == nil {

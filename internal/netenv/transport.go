@@ -85,9 +85,21 @@ func (t *Transport) send(req *http.Request, s *state) (*http.Response, error) {
 	now := t.manager().opts.Now()
 	var proxyErr error
 	var skipped []*url.URL
-	used := false // the body has been handed to a transport
+	used := false       // the body has been handed to a transport
+	directDown := false // a direct attempt could not connect
 	routes := s.proxiesFor(req.URL)
-	for i := 0; i < len(routes); i++ {
+	for i := 0; ; i++ {
+		if i == len(routes) {
+			// Every route failed. Where going direct does not work, a proxy
+			// skipped above may be back by now: it gets one more try.
+			if !directDown || len(skipped) == 0 || s.directOK.Load() {
+				break
+			}
+			for _, p := range skipped {
+				s.dead.Delete(p.String())
+			}
+			routes, skipped = append(routes, skipped...), nil
+		}
 		proxy := routes[i]
 		if proxy != nil {
 			// Skip a proxy that just refused connections.
@@ -124,6 +136,12 @@ func (t *Transport) send(req *http.Request, s *state) (*http.Response, error) {
 			return resp, err
 		}
 		if proxy == nil {
+			// A PAC script may name a proxy after DIRECT: it is next when no
+			// direct connection could be made.
+			if i+1 < len(routes) && noConnection(err) {
+				proxyErr, directDown = err, true
+				continue
+			}
 			// Where the firewall requires the proxy, going direct fails. A proxy
 			// skipped above may be back by now, so it gets one more try.
 			if len(skipped) == 0 || !neverSent(err) || s.directOK.Load() {
@@ -307,6 +325,15 @@ func unreachable(err error) bool {
 	}
 	var inner *net.OpError
 	return errors.As(op.Err, &inner) && inner.Op == "dial"
+}
+
+// noConnection reports a direct connection that was never made: the address
+// did not answer or the name did not resolve. A refusal by the caller's own
+// dialer is not one, and neither is anything after the connection opened.
+func noConnection(err error) bool {
+	var op *net.OpError
+	var dns *net.DNSError
+	return (errors.As(err, &op) && op.Op == "dial") || errors.As(err, &dns)
 }
 
 // neverSent reports a failure before any of the request reached the server.

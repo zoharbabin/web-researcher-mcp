@@ -98,6 +98,7 @@ func (o BrowserLaunch) newLauncher() *launcher.Launcher {
 	} else {
 		l = l.Headless(false)
 	}
+	l = chrome.NoPreloadingFlags(l)
 	e := o.engine
 	e.NoSandbox = o.NoSandbox || e.NoSandbox || (runtime.GOOS == "linux" && os.Geteuid() == 0)
 	l = e.Apply(l, o.Headless)
@@ -137,6 +138,11 @@ func LaunchBrowser(o BrowserLaunch) (*ProfileBrowser, error) {
 	// On a failed probe the launch below reports its own error.
 	if e, err := chrome.Probe(context.Background(), o.Bin, o.NoSandbox); err == nil {
 		o.engine = e
+	}
+	// Preloads are requests of the browser's own, which no page guard sees.
+	// The flags for it are in newLauncher.
+	if _, err := chrome.NoPreloading(launcher.New(), o.Dir); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrBrowserLaunch, err)
 	}
 	b, err := launchOnce(o)
 	if err == nil {

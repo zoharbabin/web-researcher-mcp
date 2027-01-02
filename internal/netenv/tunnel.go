@@ -28,16 +28,16 @@ func (t *Transport) DialTunnel(ctx context.Context, addr string) (net.Conn, erro
 	if port == "80" {
 		scheme = "http"
 	}
-	return t.DialTunnelAs(ctx, scheme, addr)
+	return t.DialTunnelFor(ctx, &url.URL{Scheme: scheme, Host: addr})
 }
 
-// DialTunnelAs is DialTunnel with the route picked as for a request of the
-// given scheme, "http" or "https", whatever the port.
-func (t *Transport) DialTunnelAs(ctx context.Context, scheme, addr string) (net.Conn, error) {
-	if _, _, err := net.SplitHostPort(addr); err != nil {
+// DialTunnelFor is DialTunnel to target's host and port, with the route picked
+// as for a request to target itself: its scheme whatever the port, and for
+// plain HTTP its path, which a PAC script may route by.
+func (t *Transport) DialTunnelFor(ctx context.Context, target *url.URL) (net.Conn, error) {
+	if _, _, err := net.SplitHostPort(target.Host); err != nil {
 		return nil, err
 	}
-	target := &url.URL{Scheme: scheme, Host: addr}
 	m := t.manager()
 	s := m.current(ctx, checkEvery)
 	conn, err := t.tunnel(ctx, s, target)
@@ -56,8 +56,19 @@ func (t *Transport) tunnel(ctx context.Context, s *state, target *url.URL) (net.
 	now := t.manager().opts.Now()
 	var proxyErr error
 	var skipped []*url.URL
+	directDown := false // a direct attempt could not connect
 	routes := s.proxiesFor(target)
-	for i := 0; i < len(routes); i++ {
+	for i := 0; ; i++ {
+		if i == len(routes) {
+			// As in send: a proxy skipped above gets one more try.
+			if !directDown || len(skipped) == 0 || s.directOK.Load() || ctx.Err() != nil {
+				break
+			}
+			for _, p := range skipped {
+				s.dead.Delete(p.String())
+			}
+			routes, skipped = append(routes, skipped...), nil
+		}
 		via := routes[i]
 		if via == nil {
 			dial := t.opts.Dial
@@ -67,6 +78,11 @@ func (t *Transport) tunnel(ctx context.Context, s *state, target *url.URL) (net.
 			conn, err := dial(ctx, "tcp", addr)
 			if err == nil && len(routes) > 1 {
 				s.directOK.Store(true)
+			}
+			// As in send: the script's next route after a failed DIRECT.
+			if err != nil && i+1 < len(routes) && noConnection(err) && ctx.Err() == nil {
+				proxyErr, directDown = err, true
+				continue
 			}
 			// As in send: a proxy skipped above gets one more try.
 			if err == nil || len(skipped) == 0 || !neverSent(err) || s.directOK.Load() || ctx.Err() != nil {

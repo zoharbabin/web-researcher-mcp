@@ -2,12 +2,17 @@ package netenv
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -142,6 +147,66 @@ func TestCAFileIsAddedAndPickedUpWhileRunning(t *testing.T) {
 	if _, err := get(t, rt, "https://wrong.example.org/"); err == nil {
 		t.Fatal("a certificate for another name must still be rejected")
 	}
+}
+
+// On Linux the system store is a set of files. A CA that is removed from them
+// stops being trusted while the server runs, though Go's own copy still has it.
+func TestRemovedSystemCAIsNoLongerTrusted(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	removed, err := os.ReadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atStartup := x509.NewCertPool()
+	atStartup.AppendCertsFromPEM(removed)
+	box := newMachine()
+	m := New(Options{
+		Getenv:    func(string) string { return "" },
+		Now:       func() time.Time { box.mu.Lock(); defer box.mu.Unlock(); return box.now },
+		BaseRoots: atStartup,
+		SystemCA:  func() []string { return []string{caFile} },
+	})
+	rt := NewTransport(TransportOptions{Manager: m, Dial: dialTo(srv)})
+	if got, err := get(t, rt, "https://example.com/"); got != "origin" {
+		t.Fatalf("with the CA in the system store: %q, %v", got, err)
+	}
+	if info := m.Status().ExtraCAFiles; len(info) != 0 {
+		t.Errorf("system files reported as extra CA files: %v", info)
+	}
+
+	// IT replaces the store: the old CA is gone, another one is there.
+	if err := os.WriteFile(caFile, anotherCA(t), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box.advance(checkEvery + time.Second)
+	rt.CloseIdleConnections()
+	if _, err := get(t, rt, "https://example.com/"); err == nil {
+		t.Fatal("a CA removed from the system store is still trusted")
+	}
+}
+
+// anotherCA is a certificate authority that signed nothing, in PEM.
+func anotherCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "another test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func TestProxyFollowsSettingsChanges(t *testing.T) {
@@ -876,7 +941,9 @@ func TestSilentHTTP2ConnectionIsReplaced(t *testing.T) {
 	f := newFreezer(t, srv.Listener.Addr().String())
 	roots := srv.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs
 	rt := NewTransport(TransportOptions{
-		Manager: New(Options{}),
+		// No environment: a proxy variable on the runner would take the
+		// request away from the fixture.
+		Manager: New(Options{Getenv: func(string) string { return "" }}),
 		Base:    &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}},
 		Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, f.ln.Addr().String())
@@ -974,5 +1041,131 @@ func TestDeadProxyIsLeftAloneWhereDirectWorks(t *testing.T) {
 	proxy, _ := url.Parse(proxyURL)
 	if _, marked := m.current(t.Context(), checkEvery).dead.Load(proxy.String()); !marked {
 		t.Error("the dead proxy was tried again for a request that failed directly")
+	}
+}
+
+// A PAC script may put DIRECT first and a proxy after it. The proxy is used
+// when the direct connection cannot be made, and not when the caller's own
+// dialer refused the address.
+func TestPACRouteAfterAFailedDirect(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	proxy := proxyServer(t, "proxy", srv)
+	pacFile := filepath.Join(t.TempDir(), "proxy.pac")
+	script := `function FindProxyForURL(u, h) { return "DIRECT; PROXY ` + strings.TrimPrefix(proxy.URL, "http://") + `"; }`
+	if err := os.WriteFile(pacFile, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box := newMachine()
+	box.set("SSL_CERT_FILE", caFile)
+	box.system = SystemProxy{PACURL: "file://" + filepath.ToSlash(pacFile)}
+
+	noRoute := func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")}
+	}
+	rt := NewTransport(TransportOptions{Manager: box.manager(), Dial: noRoute})
+	if got, err := get(t, rt, "https://example.com/"); got != "origin" {
+		t.Errorf("https after a failed DIRECT: %q, %v", got, err)
+	}
+	if got, err := get(t, rt, "http://example.com/"); got != "proxy" {
+		t.Errorf("http after a failed DIRECT: %q, %v", got, err)
+	}
+	conn, err := rt.DialTunnel(t.Context(), "example.com:443")
+	if err != nil {
+		t.Fatalf("tunnel after a failed DIRECT: %v", err)
+	}
+	_ = conn.Close()
+
+	refused := errors.New("refused by policy")
+	rt = NewTransport(TransportOptions{Manager: box.manager(), Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, refused
+	}})
+	if _, err := get(t, rt, "http://example.com/"); !errors.Is(err, refused) {
+		t.Errorf("a refused address went on to the proxy: %v", err)
+	}
+	if _, err := rt.DialTunnel(t.Context(), "example.com:443"); !errors.Is(err, refused) {
+		t.Errorf("a refused tunnel went on to the proxy: %v", err)
+	}
+}
+
+// The script names a proxy after DIRECT, and that proxy was marked unreachable
+// a moment ago. When going direct fails too, the proxy gets one more try.
+func TestSkippedProxyIsRetriedAfterAFailedDirect(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	proxy := proxyServer(t, "proxy", srv)
+	pacFile := filepath.Join(t.TempDir(), "proxy.pac")
+	script := `function FindProxyForURL(u, h) { return "DIRECT; PROXY ` + strings.TrimPrefix(proxy.URL, "http://") + `"; }`
+	if err := os.WriteFile(pacFile, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box := newMachine()
+	box.set("SSL_CERT_FILE", caFile)
+	box.system = SystemProxy{PACURL: "file://" + filepath.ToSlash(pacFile)}
+	m := box.manager()
+	noRoute := func(context.Context, string, string) (net.Conn, error) {
+		return nil, &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("network is unreachable")}
+	}
+	rt := NewTransport(TransportOptions{Manager: m, Dial: noRoute})
+	markDead := func() {
+		s := m.current(t.Context(), checkEvery)
+		via := s.proxiesFor(&url.URL{Scheme: "http", Host: "example.com"})[1]
+		s.dead.Store(via.String(), m.opts.Now().Add(deadProxyFor))
+	}
+	markDead()
+	if got, err := get(t, rt, "http://example.com/"); got != "proxy" {
+		t.Errorf("request: %q, %v, want the skipped proxy to be tried again", got, err)
+	}
+	markDead()
+	conn, err := rt.DialTunnel(t.Context(), "example.com:443")
+	if err != nil {
+		t.Fatalf("tunnel: %v, want the skipped proxy to be tried again", err)
+	}
+	_ = conn.Close()
+}
+
+// A script may route plain HTTP by path. A tunnel opened for such a request
+// takes the route of that request, not of the host alone.
+func TestTunnelTakesTheRouteOfItsRequest(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	proxy := proxyServer(t, "proxy", srv)
+	pacFile := filepath.Join(t.TempDir(), "proxy.pac")
+	script := `function FindProxyForURL(u, h) { return u.indexOf("/reports/") > 0 ? "PROXY ` + strings.TrimPrefix(proxy.URL, "http://") + `" : "DIRECT"; }`
+	if err := os.WriteFile(pacFile, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	box := newMachine()
+	box.set("SSL_CERT_FILE", caFile)
+	box.system = SystemProxy{PACURL: "file://" + filepath.ToSlash(pacFile)}
+	direct := errors.New("went direct")
+	rt := NewTransport(TransportOptions{Manager: box.manager(), Dial: func(context.Context, string, string) (net.Conn, error) {
+		return nil, direct
+	}})
+	conn, err := rt.DialTunnelFor(t.Context(), &url.URL{Scheme: "http", Host: "example.com:80", Path: "/reports/q3"})
+	if err != nil {
+		t.Fatalf("a tunnel for a request the script sends to the proxy: %v", err)
+	}
+	_ = conn.Close()
+	if _, err := rt.DialTunnelFor(t.Context(), &url.URL{Scheme: "http", Host: "example.com:80", Path: "/home"}); !errors.Is(err, direct) {
+		t.Errorf("a tunnel for a request the script sends direct: %v", err)
+	}
+}
+
+// The OS settings can hold a PAC script and a fixed proxy at once. As in the
+// OS itself and in browsers, the script decides.
+func TestPACComesBeforeAFixedSystemProxy(t *testing.T) {
+	t.Parallel()
+	pac, err := compilePAC(`function FindProxyForURL(u, h) { return h == "direct.test" ? "DIRECT" : "PROXY pac.corp:3128"; }`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := parseProxy("fixed.corp:8080")
+	s := &state{pac: pac, system: SystemProxy{HTTP: fixed, HTTPS: fixed}}
+	if got := s.proxiesFor(&url.URL{Scheme: "https", Host: "site.test"}); got[0] == nil || got[0].Host != "pac.corp:3128" {
+		t.Errorf("routes = %v, want the script's proxy first", got)
+	}
+	if got := s.proxiesFor(&url.URL{Scheme: "https", Host: "direct.test"}); len(got) != 1 || got[0] != nil {
+		t.Errorf("routes = %v, want DIRECT as the script says", got)
 	}
 }

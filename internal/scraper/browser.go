@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	neturl "net/url"
 	"strings"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
+	"github.com/go-rod/rod/lib/launcher/flags"
 	"github.com/go-rod/rod/lib/proto"
 	"github.com/go-rod/stealth"
 
@@ -104,12 +106,27 @@ func browserEgress(allowPrivate bool, rawURL string) (via *egressProxy, upstream
 }
 
 // signInProxy is the proxy the browser signs in to for a page at rawURL, or "".
+// The sign-in was asked for this scheme, host and port, and the network
+// settings still send the page to that proxy.
 func signInProxy(rawURL string) string {
 	u, err := neturl.Parse(rawURL)
 	if err != nil {
 		return ""
 	}
-	return signIns.proxyFor(u.Hostname())
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	proxy := signIns.proxyFor(net.JoinHostPort(u.Hostname(), port))
+	if proxy == "" && u.Scheme == "http" && u.Port() == "" {
+		// A browser moves a site it knows as https-only there by itself, so
+		// the sign-in was asked for port 443.
+		proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), "443"))
+	}
+	if proxy == "" || !onSignInRoute(proxy, u) {
+		return ""
+	}
+	return proxy
 }
 
 // scopeRoute is where a browser context sends its connections.
@@ -128,7 +145,11 @@ func newScope(browser *rod.Browser, route scopeRoute) (*rod.Browser, func(), err
 	case route.via != nil:
 		create.ProxyServer, create.ProxyBypassList = route.via.server(), "<-loopback>"
 	case route.upstream != "":
-		create.ProxyServer, create.ProxyBypassList = route.upstream, "<-loopback>"
+		rules, err := signInRules(route.upstream)
+		if err != nil {
+			return nil, nil, fmt.Errorf("failed to set up the browser's route: %w", err)
+		}
+		create.ProxyServer, create.ProxyBypassList = rules, "<-loopback>"
 	}
 	res, err := create.Call(browser.Timeout(livenessCheckTimeout))
 	if err != nil {
@@ -306,6 +327,13 @@ func (bp *browserPool) init(chromePath string, noSandbox bool, store *chrome.Sto
 	// The browser reports its real version and operating system, to pages and to
 	// their workers alike, and runs sandboxed where the system allows it.
 	l = engine.Apply(l, true)
+	// Preloads (speculation rules) are requests of the browser's own, which no
+	// page guard sees.
+	if l, err = chrome.NoPreloading(l, l.Get(flags.UserDataDir)); err != nil {
+		bp.initErr = fmt.Errorf("chrome launch failed: %w", err)
+		slog.Warn("browser pool init failed", "phase", "settings", "error", err)
+		return
+	}
 
 	controlURL, err := l.Launch()
 	if err != nil {
@@ -411,7 +439,6 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 }
 
 func (p *Pipeline) scrapeBrowserOnce(ctx context.Context, url string, maxLength int, raw bool, route scopeRoute) (*ScrapeResult, error) {
-	via := route.via
 	// Defensive: callers gate on browserEnabled(), but never let the "disabled"
 	// sentinel reach the browser pool as if it were a real binary path.
 	if p.config.ChromePath == chromeDisabled {
@@ -463,7 +490,7 @@ func (p *Pipeline) scrapeBrowserOnce(ctx context.Context, url string, maxLength 
 
 	page = page.Context(ctx)
 
-	guard, err := p.guardPage(ctx, page, via)
+	guard, err := p.guardPage(ctx, page, route)
 	if err != nil {
 		return nil, err
 	}

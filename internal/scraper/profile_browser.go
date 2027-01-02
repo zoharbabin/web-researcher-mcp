@@ -99,8 +99,8 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 	}
 	if via != nil {
 		launch.ProxyServer = via.server()
-	} else {
-		launch.ProxyServer = upstream
+	} else if launch.ProxyServer, err = signInRules(upstream); err != nil {
+		return nil, browserError(rawURL, err, "the browser's route could not be set up")
 	}
 	pb, err := cookievault.LaunchBrowser(launch)
 	if err != nil {
@@ -129,7 +129,10 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 		if v, ok := hostVerdicts.Load(host); ok {
 			return v.(bool)
 		}
-		ok := validateTarget(ctx, host, p.config.AllowPrivateIPs) == nil
+		// Not ctx: the page is still guarded while it closes, after ctx ends.
+		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		ok := validateTarget(lookup, host, p.config.AllowPrivateIPs) == nil
 		hostVerdicts.Store(host, ok)
 		return ok
 	}
@@ -148,23 +151,36 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 			}
 			return false
 		}
-		return true
+		// The browser has one proxy here. What the settings route another
+		// way is not sent to it.
+		return via != nil || host == "" || onSignInRoute(upstream, u)
+	}
+	if via == nil {
+		if _, err := page.EvalOnNewDocument(noPeerConnections); err != nil {
+			return nil, browserError(rawURL, err, "could not guard navigation")
+		}
 	}
 	stop, err := interceptRequests(page, via, allow)
 	if err != nil {
 		return nil, browserError(rawURL, err, "could not guard navigation")
 	}
-	defer stop()
-	var left atomic.Bool
-	if via == nil {
-		stopWatch, err := guardWithoutFilter(page, &left, allow, func(host string) bool {
-			return errors.Is(validateTarget(ctx, host, p.config.AllowPrivateIPs), ErrSSRFBlocked)
-		})
-		if err != nil {
-			return nil, browserError(rawURL, err, "could not guard navigation")
+	var broken atomic.Bool
+	stopFrames, err := guardChildTargets(page, via == nil, allow, func() {
+		if broken.CompareAndSwap(false, true) {
+			_ = page.Context(context.Background()).Timeout(livenessCheckTimeout).Navigate("about:blank")
 		}
-		defer stopWatch()
+	})
+	if err != nil {
+		stop()
+		return nil, browserError(rawURL, err, "could not guard navigation")
 	}
+	// The page is closed before its requests stop being checked, whatever ends
+	// the scrape, so nothing it sends on the way out goes unseen.
+	defer func() {
+		leavePage(page)
+		stopFrames()
+		stop()
+	}()
 
 	var mainStatus int
 	var gotStatus bool
@@ -202,8 +218,8 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 	loadCancel()
 
 	text, err := stableContent(ctx, page, rawURL)
-	if left.Load() {
-		return nil, ssrfRefusal(rawURL)
+	if broken.Load() {
+		return nil, unguardedError(rawURL)
 	}
 	if err != nil {
 		return nil, err

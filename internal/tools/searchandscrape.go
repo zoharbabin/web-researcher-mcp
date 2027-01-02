@@ -177,7 +177,8 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 		prog.Step(fmt.Sprintf("search returned %d results", len(searchResults)))
 		// Routing decision describes the discovery search only (the scrape stage
 		// fetches user/result URLs directly, not through the Router).
-		rt := routingMeta(trace.Decision(), time.Since(start), false)
+		decision := trace.Decision()
+		rt := routingMeta(decision, time.Since(start), false)
 
 		if len(searchResults) == 0 {
 			// Mirror the main success-path shape so callers can treat every
@@ -217,7 +218,7 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 		// site (ALLOW_PRIVATE_HOSTS). A search engine on a listed host may: that
 		// is how an internal site is searched.
 		scrapeCtx := ctx
-		if !searchOnListedHost(provider) {
+		if !searchOnListedHost(provider, decision.ProviderUsed) {
 			scrapeCtx = scraper.FoundElsewhere(ctx)
 		}
 		results, replaced := scrapeWithRefill(scrapeCtx, deps, candidates, numResults, maxLenPerSource)
@@ -376,9 +377,18 @@ func scrapeCandidates(results []search.SearchResult, limit int) []search.SearchR
 	return out
 }
 
-// searchOnListedHost reports a search provider the operator runs on a host in
-// ALLOW_PRIVATE_HOSTS, such as a self-hosted SearXNG or degoog.
-func searchOnListedHost(p search.Provider) bool {
+// searchOnListedHost reports a search answered by a provider the operator runs
+// on a host in ALLOW_PRIVATE_HOSTS, such as a self-hosted SearXNG or degoog.
+// With SEARCH_ROUTING on, p is the router and served names the provider that
+// answered: a fallback to a public one does not count.
+func searchOnListedHost(p search.Provider, served string) bool {
+	if router, ok := p.(interface {
+		ProviderByName(string) (search.Provider, bool)
+	}); ok {
+		if p, ok = router.ProviderByName(served); !ok {
+			return false
+		}
+	}
 	hosted, ok := p.(interface{ Endpoint() string })
 	return ok && scraper.ListedURL(hosted.Endpoint())
 }

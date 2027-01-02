@@ -1248,7 +1248,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	defer page.Close()
 	page = page.Context(ctx)
 
-	guard, err := p.guardPage(ctx, page, via)
+	guard, err := p.guardPage(ctx, page, scopeRoute{via, upstream})
 	if err != nil {
 		return nil
 	}

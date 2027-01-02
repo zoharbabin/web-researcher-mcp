@@ -234,6 +234,7 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 			providerParams.NumResults = fetchCap
 		}
 
+		began := r.mark(name)
 		results, err := p.Web(ctx, providerParams)
 		if err == nil {
 			if r.thinThreshold > 0 && len(results) <= r.thinThreshold {
@@ -245,13 +246,13 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 					}
 				}
 			}
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "web", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -287,15 +288,16 @@ func (r *Router) Images(ctx context.Context, params ImageSearchParams) ([]ImageR
 			continue
 		}
 
+		began := r.mark(name)
 		results, err := p.Images(ctx, params)
 		if err == nil {
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "images", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -331,15 +333,16 @@ func (r *Router) News(ctx context.Context, params NewsSearchParams) ([]NewsResul
 			continue
 		}
 
+		began := r.mark(name)
 		results, err := p.News(ctx, params)
 		if err == nil {
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "news", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -379,14 +382,15 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 					continue
 				}
 			}
+			began := r.mark(name)
 			results, err := ps.Patents(ctx, params)
 			if err == nil {
-				r.recordSuccess(name)
+				r.recordSuccess(name, began)
 				trace.served(name)
 				return results, nil
 			}
 			lastErr = err
-			r.recordFailure(name, err)
+			r.recordFailure(name, began, err)
 			r.logger.Warn("patent provider failed, trying next",
 				"provider", name, "operation", "patents", "error", audit.MaskSecrets(err.Error()))
 			trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -415,17 +419,21 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 			continue
 		}
 
+		var began uint64
+		if hasBrk {
+			began = breaker.Mark()
+		}
 		results, err := pp.Patents(ctx, params)
 		if err == nil {
 			if hasBrk {
-				_ = breaker.Execute(func() error { return nil })
+				breaker.Record(began, nil)
 			}
 			trace.served(name)
 			return results, nil
 		}
 		lastErr = err
 		if hasBrk {
-			_ = breaker.Execute(func() error { return err })
+			breaker.Record(began, err)
 		}
 		r.logger.Warn("patent provider failed, trying next",
 			"provider", name, "operation", "patents", "error", audit.MaskSecrets(err.Error()))
@@ -512,17 +520,21 @@ func (r *Router) Scholarly(ctx context.Context, params AcademicSearchParams) ([]
 			continue
 		}
 
+		var began uint64
+		if hasBrk {
+			began = breaker.Mark()
+		}
 		results, err := ap.Scholarly(ctx, params)
 		if err == nil {
 			if hasBrk {
-				_ = breaker.Execute(func() error { return nil })
+				breaker.Record(began, nil)
 			}
 			trace.served(name)
 			return results, nil
 		}
 		lastErr = err
 		if hasBrk {
-			_ = breaker.Execute(func() error { return err })
+			breaker.Record(began, err)
 		}
 		r.logger.Warn("academic provider failed, trying next",
 			"provider", name, "operation", "academic", "error", audit.MaskSecrets(err.Error()))
@@ -664,24 +676,36 @@ func (r *Router) isHealthy(name string) bool {
 	return breaker.Ready()
 }
 
-func (r *Router) recordSuccess(name string) {
+// mark is the breaker epoch a call to the provider starts in. Take it before
+// the call: an outcome that arrives after a network change is then dropped.
+func (r *Router) mark(name string) uint64 {
+	r.mu.RLock()
+	breaker, ok := r.breakers[name]
+	r.mu.RUnlock()
+	if !ok {
+		return 0
+	}
+	return breaker.Mark()
+}
+
+func (r *Router) recordSuccess(name string, began uint64) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if ok {
-		_ = breaker.Execute(func() error { return nil })
+		breaker.Record(began, nil)
 	}
 }
 
 // recordFailure forwards the real provider error to the circuit breaker for
 // that provider. If err wraps circuit.ErrRateLimit, the breaker opens
 // immediately.
-func (r *Router) recordFailure(name string, err error) {
+func (r *Router) recordFailure(name string, began uint64, err error) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if ok {
-		_ = breaker.Execute(func() error { return err })
+		breaker.Record(began, err)
 	}
 }
 

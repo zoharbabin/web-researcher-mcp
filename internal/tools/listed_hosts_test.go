@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/cache"
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
@@ -204,5 +206,78 @@ func TestOwnSearchEngineOnAListedHostStaysUsable(t *testing.T) {
 	callTool(t, deps, "brand_research", map[string]any{"url": "https://acme.invalid", "depth": "full"})
 	if searches.Load() == 0 {
 		t.Error("brand_research sent no search to the operator's own engine")
+	}
+}
+
+// namedProvider gives a test provider the name a router knows it by.
+type namedProvider struct {
+	search.Provider
+	name string
+}
+
+func (p namedProvider) Name() string { return p.name }
+
+func (p namedProvider) Endpoint() string {
+	if hosted, ok := p.Provider.(interface{ Endpoint() string }); ok {
+		return hosted.Endpoint()
+	}
+	return ""
+}
+
+type failingProvider struct{ mockProviderWithURL }
+
+func (*failingProvider) Web(context.Context, search.WebSearchParams) ([]search.SearchResult, error) {
+	return nil, errors.New("down")
+}
+
+// With SEARCH_ROUTING on, the tools hold a router. What counts is the provider
+// that answered: the operator's own engine on a listed host opens its results,
+// and a public provider the router fell back to does not.
+func TestRoutedSearchOnAListedHost(t *testing.T) {
+	deps, page, hits := listedWiki(t)
+	internal := namedProvider{&onListedHost{mockProviderWithURL{url: page}, page}, "searxng"}
+	public := namedProvider{&mockProviderWithURL{url: page}, "duckduckgo"}
+	route := search.RouterConfig{Routing: search.RoutingConfig{Web: []string{"searxng", "duckduckgo"}}}
+
+	deps.Search = search.NewRouter(map[string]search.Provider{"searxng": internal, "duckduckgo": public}, route)
+	_, res := callTool(t, deps, "search_and_scrape", map[string]any{"query": "vaccine", "num_results": 1})
+	if out, _ := json.Marshal(res); !strings.Contains(string(out), "INTERNAL-PLAN") {
+		t.Errorf("the result of the operator's own engine was not read: %s", out)
+	}
+	hits()
+
+	down := namedProvider{&failingProvider{}, "searxng"}
+	deps.Search = search.NewRouter(map[string]search.Provider{"searxng": down, "duckduckgo": public}, route)
+	_, res = callTool(t, deps, "search_and_scrape", map[string]any{"query": "vaccine fallback", "num_results": 1})
+	if out, _ := json.Marshal(res); strings.Contains(string(out), "INTERNAL-PLAN") {
+		t.Error("a public provider's result led into the internal site")
+	}
+	if got := hits(); len(got) != 0 {
+		t.Errorf("a public provider's result reached the internal site: %v", got)
+	}
+}
+
+// A call that names a listed site and a call that finds the same site by name
+// do not share a cached answer.
+func TestBrandLookupByNameDoesNotReuseANamedSitesAnswer(t *testing.T) {
+	const site = "https://wiki.corp.invalid"
+	if err := scraper.SetPrivateHosts([]string{"wiki.corp.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scraper.SetPrivateHosts(nil) })
+	deps := setupTestDeps()
+	deps.Scraper = scraper.NewPipeline(scraper.PipelineConfig{ChromePath: scraper.ChromeDisabled})
+	deps.Search = &mockProviderWithURL{url: site + "/"}
+	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 4})
+
+	if _, res := callTool(t, deps, "brand_research", map[string]any{"url": site}); res.IsError {
+		out, _ := json.Marshal(res)
+		t.Fatalf("a listed site the caller names: %s", out)
+	}
+	// The answer carries the name it was asked with. One taken from the cache
+	// of the first call would carry that call's name.
+	_, res := callTool(t, deps, "brand_research", map[string]any{"company_name": "Acme Widgets"})
+	if out, _ := json.Marshal(res); !strings.Contains(string(out), "Acme Widgets") {
+		t.Errorf("the lookup by name returned the named call's answer: %s", out)
 	}
 }

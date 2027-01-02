@@ -3,7 +3,6 @@ package scraper
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -227,10 +226,18 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
-		if got := signIns.proxyFor("site.test"); rec.Code != http.StatusBadGateway || got != upstream.URL {
+		// The sign-in is recorded for the address that met it, and no other.
+		addr, other := "site.test:80", "site.test:443"
+		if method == http.MethodConnect {
+			addr, other = other, addr
+		}
+		if got := signIns.proxyFor(addr); rec.Code != http.StatusBadGateway || got != upstream.URL {
 			t.Errorf("%s: status %d, browser signs in to %q, want %q", method, rec.Code, got, upstream.URL)
 		}
-		if got := signIns.proxyFor("other.test"); got != "" {
+		if got := signIns.proxyFor(other); got != "" {
+			t.Errorf("%s: the sign-in for %s also opened %s (%q)", method, addr, other, got)
+		}
+		if got := signIns.proxyFor("other.test:80"); got != "" {
 			t.Errorf("%s: a site that met no sign-in is treated as one that did (%q)", method, got)
 		}
 	}
@@ -238,7 +245,7 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 	proxyURL, now = "", now.Add(time.Minute)
 	mu.Unlock()
 	netenv.Default().RootCAs() // any read notices the change
-	if got := signIns.proxyFor("site.test"); got != "" {
+	if got := signIns.proxyFor("site.test:80"); got != "" {
 		t.Errorf("still signing in to %q after the settings changed", got)
 	}
 }
@@ -253,17 +260,21 @@ func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
 	victim := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
 	defer victim.Close()
 	page := "<html><body>" + longArticle + `<script>new WebSocket("ws://socket.test/live");</script><img src="` + victim.URL + `/img"></body></html>`
-	// A WebSocket cannot be stopped one by one on this route, so a page that
-	// opens one to a private address is not read at all.
+	// A WebSocket is not paused for a check like other requests, so on this
+	// route none is opened, to a private address or to any other.
 	inward := "<html><body>" + longArticle + `<script>new WebSocket("` + strings.Replace(victim.URL, "http", "ws", 1) + `/socket");</script></body></html>`
 
 	// The proxy wants a sign-in for one site. It lets the second plain request
 	// in, as it would a browser that signed in, and never opens a tunnel.
-	var refused, tunnels atomic.Int32
+	var refused atomic.Int32
+	var mu sync.Mutex
+	var tunnels []string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodConnect:
-			tunnels.Add(1)
+			mu.Lock()
+			tunnels = append(tunnels, r.Host)
+			mu.Unlock()
 		case !strings.HasPrefix(r.Host, "signin.test") || refused.Add(1) > 1:
 			w.Header().Set("Content-Type", "text/html")
 			if r.URL.Path == "/inward" {
@@ -276,6 +287,18 @@ func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
 		w.Header().Set("Proxy-Authenticate", "Negotiate")
 		w.WriteHeader(http.StatusProxyAuthRequired)
 	}))
+	// socketTunnels are the tunnels the proxy was asked for on behalf of the
+	// pages' WebSockets.
+	socketTunnels := func() (out []string) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, host := range tunnels {
+			if strings.HasPrefix(host, "socket.test") || host == strings.TrimPrefix(victim.URL, "http://") {
+				out = append(out, host)
+			}
+		}
+		return out
+	}
 	defer upstream.Close()
 	useNetwork(t, netenv.Options{Getenv: func(k string) string {
 		if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
@@ -297,19 +320,24 @@ func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
 	if n := direct.Load(); n != 0 {
 		t.Errorf("the page reached a private server %d times", n)
 	}
-	if tunnels.Load() < 2 { // one from the server's own check, one for the WebSocket
-		t.Errorf("the WebSocket did not go to the proxy (%d tunnels asked for)", tunnels.Load())
+	if got := socketTunnels(); len(got) != 0 {
+		t.Errorf("the proxy was asked to open WebSockets: %v", got)
 	}
 
-	if _, err := p.scrapeBrowser(context.Background(), "http://signin.test/inward", 5000, false); !errors.Is(err, ErrSSRFBlocked) {
-		t.Errorf("a page with a WebSocket to a private address: got %v, want a refusal", err)
+	res, err = p.scrapeBrowser(context.Background(), "http://signin.test/inward", 5000, false)
+	if err != nil || res == nil || !strings.Contains(res.Content, "ordinary public text") {
+		t.Errorf("a page that tries a WebSocket to a private address: %v", err)
 	}
+	time.Sleep(time.Second)
 	if n := direct.Load(); n != 0 {
 		t.Errorf("the WebSocket reached a private server %d times", n)
 	}
+	if got := socketTunnels(); len(got) != 0 {
+		t.Errorf("the proxy was asked to open WebSockets: %v", got)
+	}
 
 	// Another site is not affected: it still goes through the filtering proxy.
-	if got := signIns.proxyFor("other.test"); got != "" {
+	if got := signIns.proxyFor("other.test:80"); got != "" {
 		t.Fatalf("other.test is treated as a sign-in site (%q)", got)
 	}
 	if res, err := p.scrapeBrowser(context.Background(), "http://other.test/", 5000, false); err != nil || res == nil {
@@ -318,6 +346,84 @@ func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
 	time.Sleep(time.Second)
 	if n := direct.Load(); n != 0 {
 		t.Errorf("a page on another site reached a private server %d times", n)
+	}
+}
+
+// On the sign-in route the browser has one proxy. A request that the machine's
+// settings send another way (NO_PROXY here) is not handed to that proxy, and a
+// sign-in asked for one scheme and port does not open the route for another.
+func TestSignInRouteFollowsTheProxyRules(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	testDNS(t, func(string) (net.IP, time.Duration) { return net.ParseIP("93.184.216.34"), 0 })
+	var refused atomic.Int32
+	var mu sync.Mutex
+	var hosts []string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		hosts = append(hosts, r.Host)
+		mu.Unlock()
+		if r.Method == http.MethodConnect || (strings.HasPrefix(r.Host, "signin.test") && refused.Add(1) == 1) {
+			w.Header().Set("Proxy-Authenticate", "Negotiate")
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+longArticle+`<img src="http://bypass.test/img"><img src="http://through.test/img">
+<script>fetch("http://bypass.test/data").catch(function(){})</script></body></html>`)
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		switch k {
+		case "HTTP_PROXY", "HTTPS_PROXY":
+			return upstream.URL
+		case "NO_PROXY":
+			return "bypass.test"
+		}
+		return ""
+	}})
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{})
+	defer p.Close()
+
+	res, err := p.scrapeBrowser(context.Background(), "http://signin.test/", 5000, false)
+	if err != nil || res == nil || !strings.Contains(res.Content, "ordinary public text") {
+		t.Fatalf("the site behind the sign-in: %v", err)
+	}
+	time.Sleep(time.Second)
+	mu.Lock()
+	var through bool
+	for _, host := range hosts {
+		if strings.HasPrefix(host, "bypass.test") {
+			t.Errorf("a NO_PROXY host was sent to the proxy: %s", host)
+		}
+		through = through || strings.HasPrefix(host, "through.test")
+	}
+	mu.Unlock()
+	if !through {
+		t.Error("a host the settings send to the proxy did not load")
+	}
+
+	if got := signInProxy("http://signin.test/"); got == "" {
+		t.Error("the sign-in was not recorded for the page's own address")
+	}
+	for _, other := range []string{"https://signin.test/", "http://signin.test:8080/"} {
+		if got := signInProxy(other); got != "" {
+			t.Errorf("%s uses the sign-in route (%s) that was opened for http://signin.test/", other, got)
+		}
+	}
+
+	// A browser moves an http address of an https-only site to port 443 by
+	// itself, so that is where the sign-in was asked for.
+	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: strings.TrimPrefix(upstream.URL, "http://"), Status: http.StatusProxyAuthRequired})
+	if got := signInProxy("http://secure.test/"); got != upstream.URL {
+		t.Errorf("http://secure.test/ got %q, want the sign-in route opened for its port 443", got)
+	}
+	if got := signInProxy("http://secure.test:8080/"); got != "" {
+		t.Errorf("http://secure.test:8080/ uses the sign-in route (%s) opened for port 443", got)
 	}
 }
 
@@ -481,8 +587,8 @@ func TestWebsite407DoesNotGoNative(t *testing.T) {
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
-		if got := signIns.proxyFor("site.test"); rec.Code != http.StatusBadGateway || got != "" {
-			t.Errorf("%s: status %d, treated as a proxy sign-in (%q)", name, rec.Code, got)
+		if n := signInCount(); rec.Code != http.StatusBadGateway || n != 0 {
+			t.Errorf("%s: status %d, treated as a proxy sign-in (%d recorded)", name, rec.Code, n)
 		}
 	}
 }
@@ -580,7 +686,7 @@ new WebSocket("ws://169.254.169.254/meta");</script></body></html>`)
 	if loads.Load() != 1 {
 		t.Errorf("the page was loaded %d times, want once", loads.Load())
 	}
-	if got := signIns.proxyFor("hostile.test"); got != "" {
+	if got := signIns.proxyFor("hostile.test:80"); got != "" {
 		t.Errorf("hostile.test was recorded as a sign-in site (%q)", got)
 	}
 	mu.Lock()
@@ -618,9 +724,16 @@ func TestWebsite407OnADirectRouteIsNotASignIn(t *testing.T) {
 	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
 	req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
 	e.ServeHTTP(httptest.NewRecorder(), req)
-	if got := signIns.proxyFor("site.test"); got != "" {
-		t.Errorf("the site was recorded as a sign-in site (%q)", got)
+	if n := signInCount(); n != 0 {
+		t.Errorf("the site was recorded as a sign-in site (%d recorded)", n)
 	}
+}
+
+// signInCount is how many addresses have a sign-in recorded.
+func signInCount() int {
+	signIns.mu.Lock()
+	defer signIns.mu.Unlock()
+	return len(signIns.proxy)
 }
 
 // Where the browser signs in to the proxy by itself, workers and frames in
@@ -642,6 +755,11 @@ addEventListener("message",function(e){show(e.data)})</script>`
 	var seen []string
 	var refused atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect && !strings.HasPrefix(r.Host, "signin.test") {
+			mu.Lock()
+			seen = append(seen, r.Host)
+			mu.Unlock()
+		}
 		if r.Method == http.MethodConnect || (strings.HasPrefix(r.Host, "signin.test") && refused.Add(1) == 1) {
 			w.Header().Set("Proxy-Authenticate", "Negotiate")
 			w.WriteHeader(http.StatusProxyAuthRequired)
@@ -656,7 +774,22 @@ addEventListener("message",function(e){show(e.data)})</script>`
 		case "signin.test/ok":
 			_, _ = io.WriteString(w, "<html><body>"+longArticle+show+worker("http://signin.test/data")+`<iframe src="http://frame.test/ok"></iframe></body></html>`)
 		case "signin.test/inward":
-			_, _ = io.WriteString(w, "<html><body>"+longArticle+show+worker("http://10.1.2.3/secret")+`<iframe src="http://frame.test/inward"></iframe></body></html>`)
+			_, _ = io.WriteString(w, "<html><body>"+longArticle+show+worker("http://10.1.2.3/secret")+
+				`<script>var n=new Worker("/worker.js");n.onmessage=function(e){show(e.data)}</script>`+
+				// WebRTC over TCP and preloads are not paused for a check either.
+				`<script>function turn(w,ip){try{var pc=new w.RTCPeerConnection({iceServers:[{urls:"turn:"+ip+":8080?transport=tcp",username:"u",credential:"p"}]});
+pc.createDataChannel("x");pc.createOffer().then(function(o){return pc.setLocalDescription(o)});show("RTC-STARTED")}catch(e){show("RTC-REFUSED")}}
+turn(window,"10.2.2.2");var blank=document.createElement("iframe");document.body.appendChild(blank);turn(blank.contentWindow,"10.2.2.3")</script>`+
+				`<link rel="prefetch" href="http://10.3.3.1/ahead"><link rel="prerender" href="http://10.3.3.2/ahead"><link rel="prerender" href="https://10.3.3.4/ahead">`+
+				`<script type="speculationrules">{"prefetch":[{"source":"list","urls":["http://10.3.3.3/ahead"],"eagerness":"immediate"}],"prerender":[{"source":"list","urls":["/ahead"],"eagerness":"immediate"}]}</script>`+
+				`<iframe src="http://frame.test/inward"></iframe></body></html>`)
+		case "signin.test/worker.js":
+			// A worker loaded by URL, its WebSocket, and a worker inside it.
+			w.Header().Set("Content-Type", "text/javascript")
+			_, _ = io.WriteString(w, `new WebSocket("ws://10.6.6.6:8080/live");
+fetch("http://10.4.4.4/secret").then(function(){postMessage("LOADED-OK")},function(){postMessage("LOADED-REFUSED")});
+var inner=new Worker(URL.createObjectURL(new Blob(['new WebSocket("wss://10.7.7.7/live");fetch("http://10.5.5.5/secret").then(function(){postMessage("INNER-OK")},function(){postMessage("INNER-REFUSED")})'])));
+inner.onmessage=function(e){postMessage(e.data)}`)
 		case "signin.test/socket":
 			_, _ = io.WriteString(w, "<html><body>"+longArticle+`<script>new Worker(URL.createObjectURL(new Blob(['new WebSocket("ws://10.1.2.3:8080/live")'])))</script></body></html>`)
 		case "frame.test/ok":
@@ -692,19 +825,26 @@ addEventListener("message",function(e){show(e.data)})</script>`
 	if err != nil {
 		t.Fatalf("a page whose worker and frame ask for private addresses: %v", err)
 	}
-	if !strings.Contains(res.Content, "WORKER-REFUSED") || !strings.Contains(res.Content, "FRAME-REFUSED") {
-		t.Errorf("content = %q", res.Content)
-	}
-	mu.Lock()
-	for _, line := range seen {
-		if strings.HasPrefix(line, "10.") {
-			t.Errorf("the proxy was asked for %s", line)
+	for _, want := range []string{"WORKER-REFUSED", "FRAME-REFUSED", "LOADED-REFUSED", "INNER-REFUSED", "RTC-REFUSED"} {
+		if !strings.Contains(res.Content, want) {
+			t.Errorf("no %s in %q", want, res.Content)
 		}
 	}
-	mu.Unlock()
+	if strings.Contains(res.Content, "RTC-STARTED") {
+		t.Errorf("the page opened a WebRTC connection: %q", res.Content)
+	}
 
-	// A WebSocket cannot be refused one by one, so the page is not read.
-	if _, err := p.scrapeBrowser(context.Background(), "http://signin.test/socket", 8000, false); !errors.Is(err, ErrSSRFBlocked) {
-		t.Errorf("a worker's WebSocket to a private address: got %v, want a refusal", err)
+	// A WebSocket is not paused for a check, so none is opened on this route:
+	// the page is read and the proxy hears nothing of the socket.
+	if _, err := p.scrapeBrowser(context.Background(), "http://signin.test/socket", 8000, false); err != nil {
+		t.Errorf("a page whose worker tries a WebSocket: %v", err)
+	}
+	time.Sleep(time.Second)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range seen {
+		if strings.HasPrefix(line, "10.") || strings.HasSuffix(line, "/ahead") {
+			t.Errorf("the proxy was asked for %s", line)
+		}
 	}
 }

@@ -43,19 +43,19 @@ var (
 	signIns  = &signInSites{}
 )
 
-// signInSites holds the hosts for which the machine's proxy asked for a sign-in
-// only the browser itself might manage (NTLM, Kerberos), with the proxy that
-// asked. A page on such a host is loaded with the browser talking to that
-// proxy, and to nothing else. The list is emptied when the network settings
-// change.
+// signInSites holds the addresses (host:port) for which the machine's proxy
+// asked for a sign-in only the browser itself might manage (NTLM, Kerberos),
+// with the proxy that asked. A page at such an address is loaded with the
+// browser talking to that proxy, and to nothing else. The list is emptied when
+// the network settings change.
 type signInSites struct {
 	mu    sync.Mutex
 	at    networkState
-	proxy map[string]string // host -> proxy, as Chromium's proxy-server setting
+	proxy map[string]string // host:port -> proxy, as Chromium's proxy-server setting
 }
 
-// add records err if it is such a refusal for host.
-func (s *signInSites) add(host string, err error) {
+// add records err if it is such a refusal for addr.
+func (s *signInSites) add(addr string, err error) {
 	var refusal *netenv.ProxyError
 	if !errors.As(err, &refusal) || refusal.Status != http.StatusProxyAuthRequired {
 		return
@@ -69,19 +69,66 @@ func (s *signInSites) add(host string, err error) {
 	if len(s.proxy) == 0 {
 		slog.Warn("the network proxy needs a sign-in the server cannot do; for such sites the browser signs in by itself")
 	}
-	s.proxy[strings.ToLower(host)] = refusal.Server()
+	s.proxy[strings.ToLower(addr)] = refusal.Server()
 }
 
-// proxyFor returns the proxy the browser has to sign in to for a page on host,
+// proxyFor returns the proxy the browser has to sign in to for a page at addr,
 // or "" for a page that goes through the filtering proxy like any other.
-func (s *signInSites) proxyFor(host string) string {
+func (s *signInSites) proxyFor(addr string) string {
 	now := currentNetwork()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.at != now {
 		return ""
 	}
-	return s.proxy[strings.ToLower(host)]
+	return s.proxy[strings.ToLower(addr)]
+}
+
+// signInRules is the proxy setting for a browser that signs in to the machine's
+// proxy at server by itself. Pages and what they load go to that proxy.
+// WebSockets go to a dead end: Chromium does not pause them for a check as it
+// does other requests, so on this route a page gets none. WebRTC is taken from
+// the page for the same reason (noPeerConnections).
+func signInRules(server string) (string, error) {
+	hole, err := deadEnd()
+	if err != nil {
+		return "", err
+	}
+	return "http=" + server + ";https=" + server + ";socks=socks5://" + hole, nil
+}
+
+var (
+	deadEndMu   sync.Mutex
+	deadEndAddr string
+)
+
+// deadEnd is the address of a loopback listener that closes every connection
+// at once. Once started it lives as long as the process.
+func deadEnd() (string, error) {
+	deadEndMu.Lock()
+	defer deadEndMu.Unlock()
+	if deadEndAddr != "" {
+		return deadEndAddr, nil
+	}
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		return "", err
+	}
+	deadEndAddr = ln.Addr().String()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if errors.Is(err, net.ErrClosed) {
+				return
+			}
+			if err != nil {
+				time.Sleep(100 * time.Millisecond)
+				continue
+			}
+			_ = conn.Close()
+		}
+	}()
+	return deadEndAddr, nil
 }
 
 type networkState struct {
@@ -183,22 +230,22 @@ func (e *egressProxy) confirmSignIn(r *http.Request) {
 	if r.URL.Port() == "" {
 		addr = net.JoinHostPort(r.URL.Hostname(), "80")
 	}
-	// Asked as the same plain-HTTP request, so the answer comes from the proxy
-	// that request went through. A site reached directly has no such proxy.
-	conn, err := e.transport.DialTunnelAs(r.Context(), "http", addr)
+	// Asked as the same plain-HTTP request, path and all, so the answer comes
+	// from the proxy that request went through. A site reached directly has no
+	// such proxy.
+	like := &url.URL{Scheme: "http", Host: addr, Path: r.URL.Path, RawPath: r.URL.RawPath, RawQuery: r.URL.RawQuery}
+	conn, err := e.transport.DialTunnelFor(r.Context(), like)
 	if err == nil {
 		_ = conn.Close()
 		return
 	}
-	signIns.add(r.URL.Hostname(), err)
+	signIns.add(addr, err)
 }
 
 func (e *egressProxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	upstream, err := e.transport.DialTunnel(r.Context(), r.Host)
 	if err != nil {
-		if host, _, herr := net.SplitHostPort(r.Host); herr == nil {
-			signIns.add(host, err)
-		}
+		signIns.add(r.Host, err)
 		e.fail(w, err)
 		return
 	}

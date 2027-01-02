@@ -34,8 +34,11 @@ type Options struct {
 	// BaseRoots is the OS certificate store. nil leaves Go's default
 	// verification in charge and ignores CA files.
 	BaseRoots *x509.CertPool
-	// CAPaths are extra bundle files read besides the ones env vars name.
-	CAPaths []string
+	// SystemCA lists the files the OS store is made of, on a system where Go
+	// reads them only once. When one of them holds a certificate, trust is
+	// built from these files and not from BaseRoots, so a CA that IT removed
+	// stops being trusted without a restart.
+	SystemCA func() []string
 	// Addresses describes the network interfaces; a change means a new network.
 	Addresses func() string
 	LookupIP  func(context.Context, string) ([]net.IPAddr, error)
@@ -119,7 +122,7 @@ func Init() *Manager {
 	m := New(Options{
 		System:    systemProxy,
 		BaseRoots: systemRoots(),
-		CAPaths:   systemCAPaths,
+		SystemCA:  systemCAPaths,
 		Addresses: interfaceAddresses,
 	})
 	SetDefault(m)
@@ -290,6 +293,17 @@ func (m *Manager) Proxied(host string) bool {
 	s := m.current(context.Background(), checkEvery)
 	for _, scheme := range []string{"https", "http"} {
 		if s.proxiesFor(&url.URL{Scheme: scheme, Host: host})[0] != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// RoutesThrough reports whether the settings name server, in the form of
+// Chromium's proxy-server setting, as a proxy for u.
+func (m *Manager) RoutesThrough(u *url.URL, server string) bool {
+	for _, p := range m.current(context.Background(), checkEvery).proxiesFor(u) {
+		if p != nil && p.Scheme+"://"+p.Host == server {
 			return true
 		}
 	}

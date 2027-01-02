@@ -201,20 +201,21 @@ Nothing to configure. The server reads the machine's settings and re-reads them 
 
 | Setting | Where it is read from |
 |---|---|
-| Trusted certificates | The OS store, plus any file named by `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` or `GIT_SSL_CAINFO`, and the files in `SSL_CERT_DIR`. Files add to the OS store, they never replace it. |
-| Proxy | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`. When none of them is set, the macOS or Windows proxy settings, including PAC files. On Linux, only the variables. `NO_PROXY` is honored in every case. |
+| Trusted certificates | The OS store, plus any file named by `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` or `GIT_SSL_CAINFO`, and the files in `SSL_CERT_DIR`. Files add to the OS store, they never replace it. On Linux the system bundle is read again too, so a CA that IT adds or removes takes effect without a restart. |
+| Proxy | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`. When none of them is set, the macOS or Windows proxy settings. A PAC file, when one is set, decides before a fixed proxy, as in the OS itself. On Linux, only the variables. `NO_PROXY` is honored in every case. |
 
 Behavior to know:
 
 - A proxy that cannot be connected to is skipped for a minute and the server goes direct. Where direct connections do not work at all, the proxy is tried again at once. A proxy that answers with a refusal is obeyed.
 - Private IPs, single-label names and internal suffixes (`.localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`) never go through a proxy. Put other internal names in `NO_PROXY`, so they connect directly.
+- A PAC script's own order is followed. A proxy it names after `DIRECT` is used when the direct connection cannot be made. Its date and time rules (`weekdayRange`, `dateRange`, `timeRange`) work, and an answer is kept for 30 seconds.
 - When a PAC script fails on a URL, the last proxy it named is used. If it never named one, the server goes direct.
 - When the PAC file cannot be fetched, the old copy is kept while the machine stays on the same network. On a new network the server goes direct.
 - Tunnel clients that answer DNS with `198.18.0.0/15` placeholder addresses are detected and allowed.
 
 Not supported:
 
-- NTLM and Kerberos proxy sign-in, except where the browser can do it on its own: for a site where the proxy asks for such a sign-in, the browser tier signs in to the proxy by itself. Basic sign-in works for every request the server makes, browser tier included: `HTTPS_PROXY=http://user:password@host:port`. In the visible `site_login` window, Chrome asks you for the proxy password itself.
+- NTLM and Kerberos proxy sign-in, except where the browser can do it on its own: for a site where the proxy asks for such a sign-in, the browser tier signs in to the proxy by itself. Such a page gets no WebSockets and no WebRTC. Basic sign-in works for every request the server makes, browser tier included: `HTTPS_PROXY=http://user:password@host:port`. In the visible `site_login` window, Chrome asks you for the proxy password itself.
 - WPAD auto-discovery. Set the PAC URL or proxy instead.
 - On Windows, a SOCKS-only proxy (`socks=`) and machine-wide proxy policy. Only the signed-in user's settings are read. Set `ALL_PROXY` or `HTTPS_PROXY` instead.
 - The browser tier uses the OS certificate store only. A certificate known only from a file does not reach it.

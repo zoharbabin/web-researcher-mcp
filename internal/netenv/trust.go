@@ -44,19 +44,45 @@ func systemRoots() *x509.CertPool {
 	return pool
 }
 
-// systemCAPaths are the Linux bundle files. Go reads them once; reading them
-// again here picks up a certificate IT adds while the server runs.
-var systemCAPaths = func() []string {
-	if runtime.GOOS != "linux" {
-		return nil
-	}
-	return []string{
+// Where Go looks for the system store on Linux.
+var (
+	linuxCAFiles = []string{
 		"/etc/ssl/certs/ca-certificates.crt",
 		"/etc/pki/tls/certs/ca-bundle.crt",
 		"/etc/ssl/ca-bundle.pem",
+		"/etc/pki/tls/cacert.pem",
+		"/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem",
 		"/etc/ssl/cert.pem",
 	}
-}()
+	linuxCADirs = []string{"/etc/ssl/certs", "/etc/pki/tls/certs"}
+)
+
+// systemCAPaths lists the files the Linux system store is made of, as they are
+// now. Go reads them once per process. Reading them again picks up a
+// certificate IT adds while the server runs, and drops one IT removes.
+func systemCAPaths() []string {
+	if runtime.GOOS != "linux" {
+		return nil
+	}
+	paths := append([]string{}, linuxCAFiles...)
+	for _, dir := range linuxCADirs {
+		paths = append(paths, filesIn(dir)...)
+	}
+	return paths
+}
+
+func filesIn(dir string) (paths []string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	for _, e := range entries {
+		if !e.IsDir() {
+			paths = append(paths, filepath.Join(dir, e.Name()))
+		}
+	}
+	return paths
+}
 
 // loadRoots adds every named CA file to the OS store. It returns nil roots when
 // there is nothing to add, and a fingerprint that moves when a file changes.
@@ -64,22 +90,21 @@ func (m *Manager) loadRoots(prev *state) (pool *x509.CertPool, info []string, pr
 	if m.opts.BaseRoots == nil {
 		return nil, nil, ""
 	}
-	paths := append([]string{}, m.opts.CAPaths...)
+	var paths []string
+	system := map[string]bool{}
+	if m.opts.SystemCA != nil {
+		for _, p := range m.opts.SystemCA() {
+			paths = append(paths, p)
+			system[p] = true
+		}
+	}
 	for _, k := range caFileVars {
 		if v := m.opts.Getenv(k); v != "" {
 			paths = append(paths, v)
 		}
 	}
 	for _, dir := range filepath.SplitList(m.opts.Getenv("SSL_CERT_DIR")) {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				paths = append(paths, filepath.Join(dir, e.Name()))
-			}
-		}
+		paths = append(paths, filesIn(dir)...)
 	}
 
 	var fp strings.Builder
@@ -101,20 +126,38 @@ func (m *Manager) loadRoots(prev *state) (pool *x509.CertPool, info []string, pr
 	if prev != nil && prev.caPrint == fp.String() {
 		return prev.roots, prev.caInfo, prev.caPrint
 	}
+	type bundle struct {
+		path string
+		data []byte
+		n    int
+	}
+	var bundles []bundle
+	fromFiles := false // the system store itself could be read again
 	for _, p := range files {
 		data, err := os.ReadFile(p) // #nosec G304 G703 -- paths come from the operator's own environment
 		if err != nil {
 			continue
 		}
-		n := countCertificates(data)
-		if n == 0 {
-			continue
+		if n := countCertificates(data); n > 0 {
+			bundles = append(bundles, bundle{p, data, n})
+			fromFiles = fromFiles || system[p]
 		}
-		if pool == nil {
-			pool = m.opts.BaseRoots.Clone()
+	}
+	if len(bundles) == 0 {
+		return nil, nil, fp.String()
+	}
+	// The store as it is now, where its files can be read. Otherwise the copy
+	// Go took at startup.
+	if fromFiles {
+		pool = x509.NewCertPool()
+	} else {
+		pool = m.opts.BaseRoots.Clone()
+	}
+	for _, b := range bundles {
+		pool.AppendCertsFromPEM(b.data)
+		if !system[b.path] {
+			info = append(info, fmt.Sprintf("%s (%d certificates)", b.path, b.n))
 		}
-		pool.AppendCertsFromPEM(data)
-		info = append(info, fmt.Sprintf("%s (%d certificates)", p, n))
 	}
 	return pool, info, fp.String()
 }

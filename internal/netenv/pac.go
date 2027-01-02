@@ -29,8 +29,8 @@ const (
 )
 
 // pacHelpers are the functions every PAC script may call. dnsResolve and
-// myIpAddress are provided by Go. The date and time predicates answer true:
-// proxy choice by time of day is not supported.
+// myIpAddress are provided by Go. A range whose start lies after its end wraps
+// around: weekdayRange("FRI", "MON") covers the weekend.
 const pacHelpers = `
 function isPlainHostName(h) { return h.indexOf('.') < 0; }
 function dnsDomainIs(h, d) { return h.length >= d.length && h.substring(h.length - d.length) === d; }
@@ -50,12 +50,88 @@ function shExpMatch(s, e) {
   var re = e.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.');
   return new RegExp('^' + re + '$').test(s);
 }
-function weekdayRange() { return true; }
-function dateRange() { return true; }
-function timeRange() { return true; }
+var pacDays = {SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6};
+var pacMonths = {JAN: 0, FEB: 1, MAR: 2, APR: 3, MAY: 4, JUN: 5, JUL: 6, AUG: 7, SEP: 8, OCT: 9, NOV: 10, DEC: 11};
+function pacBetween(v, lo, hi) { return lo <= hi ? lo <= v && v <= hi : v >= lo || v <= hi; }
+function pacArgs(a) {
+  var list = Array.prototype.slice.call(a);
+  var gmt = list.length > 0 && list[list.length - 1] === 'GMT';
+  if (gmt) list.pop();
+  return {list: list, gmt: gmt};
+}
+function weekdayRange() {
+  var a = pacArgs(arguments), now = new Date();
+  if (a.list.length < 1 || a.list.length > 2) return false;
+  var lo = pacDays[String(a.list[0]).toUpperCase()];
+  var hi = a.list.length > 1 ? pacDays[String(a.list[1]).toUpperCase()] : lo;
+  if (lo === undefined || hi === undefined) return false;
+  return pacBetween(a.gmt ? now.getUTCDay() : now.getDay(), lo, hi);
+}
+// dateRange takes one date or two, each a day, a month, a year, or several of
+// them in that order. Both ends must name the same parts.
+function dateRange() {
+  var a = pacArgs(arguments), now = new Date(), n = a.list.length;
+  if (n !== 1 && n !== 2 && n !== 4 && n !== 6) return false;
+  var cur = a.gmt ? {y: now.getUTCFullYear(), m: now.getUTCMonth(), d: now.getUTCDate()}
+                  : {y: now.getFullYear(), m: now.getMonth(), d: now.getDate()};
+  function read(part) {
+    var out = {};
+    for (var i = 0; i < part.length; i++) {
+      var num = parseInt(part[i], 10);
+      if (isNaN(num)) {
+        out.m = pacMonths[String(part[i]).toUpperCase()];
+        if (out.m === undefined) return null;
+      } else if (num >= 1 && num <= 31) {
+        out.d = num;
+      } else {
+        out.y = num;
+      }
+    }
+    return out;
+  }
+  // The sign of q - p, on the parts p names.
+  function order(p, q) {
+    var keys = ['y', 'm', 'd'];
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (p[k] !== undefined && q[k] !== p[k]) return q[k] < p[k] ? -1 : 1;
+    }
+    return 0;
+  }
+  var half = n === 1 ? 1 : n / 2;
+  var lo = read(a.list.slice(0, half)), hi = n === 1 ? lo : read(a.list.slice(half));
+  if (!lo || !hi) return false;
+  var keys = ['y', 'm', 'd'];
+  for (var i = 0; i < keys.length; i++) {
+    if ((lo[keys[i]] === undefined) !== (hi[keys[i]] === undefined)) return false;
+  }
+  var fromLo = order(lo, cur) >= 0, toHi = order(hi, cur) <= 0;
+  return order(lo, hi) >= 0 ? fromLo && toHi : fromLo || toHi;
+}
+// timeRange(h), (h1, h2), (h1, m1, h2, m2) or (h1, m1, s1, h2, m2, s2). As in
+// browsers, the end hour or minute is part of the range, and the two-hour
+// form does not wrap over midnight.
+function timeRange() {
+  var a = pacArgs(arguments), now = new Date(), n = a.list.length, v = [];
+  for (var i = 0; i < n; i++) {
+    v.push(Number(a.list[i]));
+    if (isNaN(v[i])) return false;
+  }
+  var h = a.gmt ? now.getUTCHours() : now.getHours();
+  var m = a.gmt ? now.getUTCMinutes() : now.getMinutes();
+  var s = a.gmt ? now.getUTCSeconds() : now.getSeconds();
+  var cur = h * 3600 + m * 60 + s;
+  if (n === 1) return h === v[0];
+  if (n === 2) return v[0] <= h && h <= v[1];
+  if (n === 4) return pacBetween(cur, v[0] * 3600 + v[1] * 60, v[2] * 3600 + v[3] * 60 + 59);
+  if (n === 6) return pacBetween(cur, v[0] * 3600 + v[1] * 60 + v[2], v[3] * 3600 + v[4] * 60 + v[5]);
+  return false;
+}
 function alert() {}
 `
 
+// pacAnswerAge is how long an answer is kept. It can depend on name lookups
+// and on the time of day.
 const pacAnswerAge = 30 * time.Second
 
 // pacScript is a loaded PAC file. It runs in interpreters with no access to
@@ -64,18 +140,55 @@ const pacAnswerAge = 30 * time.Second
 type pacScript struct {
 	sum  string
 	prog *goja.Program
-	vms  sync.Pool // *pacVM
+	vms  sync.Pool        // *pacVM
+	now  func() time.Time // the script's clock
 
 	mu       sync.Mutex
 	cache    map[string][]*url.URL
 	cachedAt time.Time  // when the cache was last emptied
 	lastGood []*url.URL // the latest answer that named a proxy
+
+	// Name lookups of dnsResolve, kept as long as answers are: the script asks
+	// again for every URL of a host.
+	lookup  func(host string) string // "" when the name does not resolve
+	namesMu sync.Mutex
+	names   map[string]string
+	namesAt time.Time
+}
+
+// resolve is dnsResolve: the first IPv4 address of host, or "".
+func (p *pacScript) resolve(host string) string {
+	p.namesMu.Lock()
+	if now := time.Now(); now.Sub(p.namesAt) > pacAnswerAge || len(p.names) >= 1000 {
+		clear(p.names)
+		p.namesAt = now
+	}
+	ip, ok := p.names[host]
+	p.namesMu.Unlock()
+	if ok {
+		return ip
+	}
+	ip = p.lookup(host)
+	p.namesMu.Lock()
+	p.names[host] = ip
+	p.namesMu.Unlock()
+	return ip
+}
+
+// lookupIPv4 asks the system resolver, for a second at most.
+func lookupIPv4(host string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host)
+	if err != nil || len(ips) == 0 {
+		return ""
+	}
+	return ips[0].String()
 }
 
 type pacVM struct {
 	vm   *goja.Runtime
 	find goja.Callable
-	seen map[string]goja.Value // name lookups of the current run
 }
 
 func (p *pacScript) hash() string {
@@ -162,7 +275,8 @@ func compilePAC(src string) (*pacScript, error) {
 		return nil, fmt.Errorf("pac: %w", err)
 	}
 	sum := sha256.Sum256([]byte(src))
-	p := &pacScript{sum: hex.EncodeToString(sum[:8]), prog: prog, cache: map[string][]*url.URL{}}
+	p := &pacScript{sum: hex.EncodeToString(sum[:8]), prog: prog, now: time.Now, cache: map[string][]*url.URL{},
+		lookup: lookupIPv4, names: map[string]string{}}
 	first, err := p.newVM()
 	if err != nil {
 		return nil, err
@@ -179,22 +293,12 @@ func (p *pacScript) newVM() (v *pacVM, err error) {
 	}()
 	vm := goja.New()
 	vm.SetMaxCallStackSize(256)
-	seen := map[string]goja.Value{} // one lookup per name and run
+	vm.SetTimeSource(func() time.Time { return p.now() })
 	if err := vm.Set("dnsResolve", func(host string) goja.Value {
-		if v, ok := seen[host]; ok {
-			return v
+		if ip := p.resolve(host); ip != "" {
+			return vm.ToValue(ip)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		v := goja.Null()
-		if ips, err := net.DefaultResolver.LookupIP(ctx, "ip4", host); err == nil && len(ips) > 0 {
-			v = vm.ToValue(ips[0].String())
-		}
-		if len(seen) >= 100 {
-			clear(seen)
-		}
-		seen[host] = v
-		return v
+		return goja.Null()
 	}); err != nil {
 		return nil, fmt.Errorf("pac: %w", err)
 	}
@@ -210,7 +314,7 @@ func (p *pacScript) newVM() (v *pacVM, err error) {
 	if !ok {
 		return nil, errors.New("pac: no FindProxyForURL function")
 	}
-	return &pacVM{vm: vm, find: find, seen: seen}, nil
+	return &pacVM{vm: vm, find: find}, nil
 }
 
 // myIPAddress is the address the machine would use to reach the internet. No
@@ -242,7 +346,6 @@ func (p *pacScript) evaluate(key, host string) (answer string, err error) {
 			err = fmt.Errorf("pac: script failed: %v", r)
 		}
 	}()
-	clear(v.seen)
 	stop := time.AfterFunc(pacTimeout, func() { v.vm.Interrupt("timeout") })
 	defer stop.Stop()
 	res, err := v.find(goja.Undefined(), v.vm.ToValue(key), v.vm.ToValue(host))
@@ -260,23 +363,37 @@ func (p *pacScript) evaluate(key, host string) (answer string, err error) {
 	return answer, nil
 }
 
-// proxiesFor asks the script about u. Only the scheme and host are passed on,
-// as browsers do for https. When the script fails, the latest proxy it named is
-// used, so that a host with slow name servers cannot steer around the proxy.
-// A failure is not remembered: the next request asks again.
+// proxiesFor asks the script about u. As in browsers, an https URL is passed
+// without its path, and an http URL with it: a script may route by path. When
+// the script fails, the latest proxy it named is used, so that a host with slow
+// name servers cannot steer around the proxy. A failure is not remembered: the
+// next request asks again.
 func (p *pacScript) proxiesFor(u *url.URL) []*url.URL {
 	host := u.Host
 	if port := u.Port(); port != "" && port == map[string]string{"http": "80", "https": "443"}[u.Scheme] {
 		host = strings.TrimSuffix(host, ":"+port) // as a browser writes the URL
 	}
 	key := u.Scheme + "://" + host + "/"
+	if u.Scheme == "http" {
+		if path := u.EscapedPath(); path != "" {
+			key = u.Scheme + "://" + host + path
+		}
+		if u.RawQuery != "" {
+			key += "?" + u.RawQuery
+		}
+	}
+	// A long URL is kept by its hash, so the cache stays small.
+	kept := key
+	if len(kept) > 2*sha256.Size {
+		sum := sha256.Sum256([]byte(key))
+		kept = hex.EncodeToString(sum[:])
+	}
 	p.mu.Lock()
-	// An answer can depend on name lookups, so it is not kept for long.
 	if now := time.Now(); now.Sub(p.cachedAt) > pacAnswerAge {
 		clear(p.cache)
 		p.cachedAt = now
 	}
-	v, ok := p.cache[key]
+	v, ok := p.cache[kept]
 	p.mu.Unlock()
 	if ok {
 		return append([]*url.URL{}, v...)
@@ -286,7 +403,8 @@ func (p *pacScript) proxiesFor(u *url.URL) []*url.URL {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err != nil {
-		slog.Warn("proxy auto-config script failed", "err", err)
+		// Not the error's own text: a script's message can repeat the URL.
+		slog.Warn("proxy auto-config script failed", "reason", pacFailure(err))
 		return append([]*url.URL{}, p.lastGood...)
 	}
 	out := parsePACResult(answer)
@@ -299,8 +417,21 @@ func (p *pacScript) proxiesFor(u *url.URL) []*url.URL {
 	if len(p.cache) >= 1000 {
 		clear(p.cache)
 	}
-	p.cache[key] = out
+	p.cache[kept] = out
 	return append([]*url.URL{}, out...)
+}
+
+// pacFailure names the kind of failure, in fixed words.
+func pacFailure(err error) string {
+	var stopped *goja.InterruptedError
+	var thrown *goja.Exception
+	switch {
+	case errors.As(err, &stopped):
+		return "timed out"
+	case errors.As(err, &thrown):
+		return "script error"
+	}
+	return "no usable answer"
 }
 
 // parsePACResult reads "PROXY a:1; SOCKS5 b:2; DIRECT". A nil entry is DIRECT.

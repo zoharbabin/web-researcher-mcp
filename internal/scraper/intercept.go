@@ -2,30 +2,28 @@ package scraper
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"sync"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/cdp"
 	"github.com/go-rod/rod/lib/proto"
 )
 
 // interceptRequests pauses the page's requests and lets allow decide each one.
 // u is nil for a URL Chromium accepts and Go cannot parse. With via set it also
 // signs in to that proxy, and then only documents are paused: everything else
-// is checked by the proxy. Without via, a sign-in is left to Chromium. The
-// returned func stops the interception.
+// is checked by the proxy. Without via, a sign-in is left to Chromium and every
+// request is paused. The returned func stops the interception.
 //
 // go-rod's HijackRouter cannot answer a sign-in request, hence this.
 func interceptRequests(page *rod.Page, via *egressProxy, allow func(u *url.URL, document bool) bool) (func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	// Not the caller's context: the page stays guarded while it closes.
 	p := page.Context(ctx)
-	pattern := &proto.FetchRequestPattern{URLPattern: "*"}
-	if via != nil {
-		pattern.ResourceType = proto.NetworkResourceTypeDocument
-	}
 	if err := (proto.FetchEnable{
-		Patterns:           []*proto.FetchRequestPattern{pattern},
+		Patterns:           pausePatterns(via == nil),
 		HandleAuthRequests: via != nil,
 	}).Call(p); err != nil {
 		cancel()
@@ -33,19 +31,7 @@ func interceptRequests(page *rod.Page, via *egressProxy, allow func(u *url.URL, 
 	}
 	var answered sync.Map // request id -> signed in once
 	wait := p.EachEvent(
-		func(e *proto.FetchRequestPaused) {
-			go func() {
-				u, err := url.Parse(e.Request.URL)
-				if err != nil {
-					u = nil
-				}
-				if allow(u, e.ResourceType == proto.NetworkResourceTypeDocument) {
-					_ = proto.FetchContinueRequest{RequestID: e.RequestID}.Call(p)
-					return
-				}
-				_ = proto.FetchFailRequest{RequestID: e.RequestID, ErrorReason: proto.NetworkErrorReasonBlockedByClient}.Call(p)
-			}()
-		},
+		func(e *proto.FetchRequestPaused) { go answerPaused(p, e, allow) },
 		func(e *proto.FetchAuthRequired) {
 			answer := &proto.FetchAuthChallengeResponse{Response: proto.FetchAuthChallengeResponseResponseDefault}
 			c := e.AuthChallenge
@@ -69,6 +55,29 @@ func interceptRequests(page *rod.Page, via *egressProxy, allow func(u *url.URL, 
 	}, nil
 }
 
+// pausePatterns says what is paused: documents only behind the filtering
+// proxy, every request without it (unfiltered).
+func pausePatterns(unfiltered bool) []*proto.FetchRequestPattern {
+	pattern := &proto.FetchRequestPattern{URLPattern: "*"}
+	if !unfiltered {
+		pattern.ResourceType = proto.NetworkResourceTypeDocument
+	}
+	return []*proto.FetchRequestPattern{pattern}
+}
+
+// answerPaused decides one paused request of session s.
+func answerPaused(s proto.Client, e *proto.FetchRequestPaused, allow func(u *url.URL, document bool) bool) {
+	u, err := url.Parse(e.Request.URL)
+	if err != nil {
+		u = nil
+	}
+	if allow(u, e.ResourceType == proto.NetworkResourceTypeDocument) {
+		_ = proto.FetchContinueRequest{RequestID: e.RequestID}.Call(s)
+		return
+	}
+	_ = proto.FetchFailRequest{RequestID: e.RequestID, ErrorReason: proto.NetworkErrorReasonBlockedByClient}.Call(s)
+}
+
 // cdpSession speaks to one CDP session that go-rod has no object for.
 type cdpSession struct {
 	browser *rod.Browser
@@ -82,71 +91,95 @@ func (s cdpSession) Call(ctx context.Context, _, method string, params any) ([]b
 func (s cdpSession) GetSessionID() proto.TargetSessionID { return s.id }
 func (s cdpSession) GetContext() context.Context         { return s.ctx }
 
-// guardChildTargets covers what a page starts outside its own session: workers,
-// and frames Chromium runs in another process. The page's own interception
-// does not see their requests. Each such target is held before it runs, gets
-// the same request check, and is then let go. socket is called for every
-// WebSocket one of them opens. The returned func stops the guard.
-func guardChildTargets(page *rod.Page, allow func(u *url.URL, document bool) bool, socket func(rawURL string)) (func(), error) {
+// guardChildTargets covers the frames Chromium runs in another process. Each
+// is a target of its own, and the page's interception sees only its first
+// document, not what it loads afterwards. Every such frame is held before it
+// runs, gets the same checks as the page, and is then let go. failed is called
+// for a target that could not be given its checks: it stays held. The returned
+// func stops the guard.
+//
+// Workers and worklets are held too, since Chromium offers no way to hold
+// frames alone, and let go at once: what they load is paused with the requests
+// of their page.
+func guardChildTargets(page *rod.Page, unfiltered bool, allow func(u *url.URL, document bool) bool, failed func()) (func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	browser := page.Browser().Context(ctx)
-	events := browser.Event() // before the first child can attach
+	events := browser.Event() // before the first target can attach
 	attach := proto.TargetSetAutoAttach{AutoAttach: true, WaitForDebuggerOnStart: true, Flatten: true}
 	if err := attach.Call(page.Context(ctx)); err != nil {
 		cancel()
 		return nil, err
 	}
 	go func() {
-		children := map[proto.TargetSessionID]bool{}
+		frames := map[proto.TargetSessionID]bool{}
 		for msg := range events {
-			if msg.SessionID != page.SessionID && !children[msg.SessionID] {
+			if msg.SessionID != page.SessionID && !frames[msg.SessionID] {
 				continue
 			}
-			child := cdpSession{browser, msg.SessionID, ctx}
+			frame := cdpSession{browser, msg.SessionID, ctx}
 			switch msg.Method {
 			case "Target.attachedToTarget":
 				var e proto.TargetAttachedToTarget
 				if !msg.Load(&e) {
 					continue
 				}
-				children[e.SessionID] = true
+				frames[e.SessionID] = true
 				started := cdpSession{browser, e.SessionID, ctx}
 				go func() {
-					// Whatever fails here, the target is let go: one that stays
-					// held would stall its page.
-					_ = proto.FetchEnable{Patterns: []*proto.FetchRequestPattern{{URLPattern: "*"}}}.Call(started)
-					_ = proto.NetworkEnable{}.Call(started)
-					_ = attach.Call(started)
-					_ = proto.RuntimeRunIfWaitingForDebugger{}.Call(started)
+					var err error
+					isFrame := e.TargetInfo.Type == "iframe"
+					switch {
+					case e.TargetInfo.Type == "worker" || e.TargetInfo.Type == "worklet":
+					case isFrame || unfiltered:
+						err = (proto.FetchEnable{Patterns: pausePatterns(unfiltered)}).Call(started)
+						if err == nil && isFrame && unfiltered {
+							if err = (proto.PageEnable{}).Call(started); err == nil {
+								_, err = (proto.PageAddScriptToEvaluateOnNewDocument{Source: noPeerConnections, RunImmediately: true}).Call(started)
+							}
+						}
+						if err == nil {
+							err = attach.Call(started) // what starts inside it
+						}
+					default:
+						// Behind the filtering proxy, and no frame: it loads no
+						// documents, and the proxy checks its connections.
+					}
+					switch {
+					case err == nil || targetGone(ctx, err):
+						// Checked, or ended meanwhile and in need of no checks.
+						_ = proto.RuntimeRunIfWaitingForDebugger{}.Call(started)
+					case !isFrame && noSuchMethod(err):
+						// A kind of target that cannot be checked stays held:
+						// it never runs, and the page is read without it.
+					default:
+						failed() // stays held too
+					}
 				}()
 			case "Target.detachedFromTarget":
 				var e proto.TargetDetachedFromTarget
 				if msg.Load(&e) {
-					delete(children, e.SessionID)
+					delete(frames, e.SessionID)
 				}
 			case "Fetch.requestPaused":
 				var e proto.FetchRequestPaused
-				if msg.SessionID == page.SessionID || !msg.Load(&e) {
-					continue
-				}
-				go func() {
-					u, err := url.Parse(e.Request.URL)
-					if err != nil {
-						u = nil
-					}
-					if allow(u, e.ResourceType == proto.NetworkResourceTypeDocument) {
-						_ = proto.FetchContinueRequest{RequestID: e.RequestID}.Call(child)
-						return
-					}
-					_ = proto.FetchFailRequest{RequestID: e.RequestID, ErrorReason: proto.NetworkErrorReasonBlockedByClient}.Call(child)
-				}()
-			case "Network.webSocketCreated":
-				var e proto.NetworkWebSocketCreated
 				if msg.SessionID != page.SessionID && msg.Load(&e) {
-					go socket(e.URL)
+					go answerPaused(frame, &e, allow)
 				}
 			}
 		}
 	}()
 	return cancel, nil
+}
+
+// noSuchMethod reports a call the target has no method for.
+func noSuchMethod(err error) bool {
+	var failure *cdp.Error
+	return errors.As(err, &failure) && failure.Code == -32601
+}
+
+// targetGone reports a call that failed because its target ended, or because
+// the guard itself was stopped.
+func targetGone(ctx context.Context, err error) bool {
+	var failure *cdp.Error
+	return ctx.Err() != nil || (errors.As(err, &failure) && failure.Code == -32001)
 }

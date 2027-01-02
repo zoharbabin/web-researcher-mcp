@@ -161,3 +161,53 @@ func TestProbeCommandName(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestNoPreloadingKeepsOtherSettings(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "Default", "Preferences")
+
+	// A new profile gets the setting.
+	if err := noPreloadingSetting(dir); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || !strings.Contains(string(raw), `"network_prediction_options":2`) {
+		t.Fatalf("new profile: %s, %v", raw, err)
+	}
+
+	// An existing one keeps what it has, large numbers included.
+	before := `{"net":{"network_prediction_options":1,"other":true},"big":12345678901234567890,"profile":{"name":"Me"}}`
+	if err := os.WriteFile(path, []byte(before), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := noPreloadingSetting(dir); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = os.ReadFile(path)
+	for _, want := range []string{`"network_prediction_options":2`, `"other":true`, `"big":12345678901234567890`, `"name":"Me"`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("%s is missing from %s", want, raw)
+		}
+	}
+
+	// Set already: the file is left alone.
+	info, _ := os.Stat(path)
+	if err := noPreloadingSetting(dir); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := os.Stat(path); !again.ModTime().Equal(info.ModTime()) {
+		t.Error("the settings were rewritten though nothing changed")
+	}
+
+	// A file that is not JSON is replaced.
+	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := noPreloadingSetting(dir); err != nil {
+		t.Fatal(err)
+	}
+	if raw, _ = os.ReadFile(path); string(raw) != `{"net":{"network_prediction_options":2}}` {
+		t.Errorf("unreadable settings became %s", raw)
+	}
+}

@@ -18,3 +18,58 @@ func TestEpochChangeForgetsFailures(t *testing.T) {
 		t.Fatal("a network change should close the breaker")
 	}
 }
+
+func TestOutcomeFromAnOlderEpochIsDropped(t *testing.T) {
+	t.Parallel()
+	var epoch uint64
+	b := New(Config{FailureThreshold: 1, ResetTimeout: 3600, Epoch: func() uint64 { return epoch }})
+	if !b.Ready() {
+		t.Fatal("a new breaker should be ready")
+	}
+	mark := b.Mark() // the call starts on the old network
+	epoch++          // the network changes while it runs
+	b.Record(mark, &RateLimitError{After: 3600})
+	if !b.Ready() || b.State() != StateClosed {
+		t.Fatal("a failure from before the network change opened the breaker")
+	}
+	// The same failure on the current network counts.
+	b.Record(b.Mark(), errors.New("down"))
+	if b.Ready() {
+		t.Fatal("a failure on the current network should open the breaker")
+	}
+}
+
+func TestEpochNeverGoesBack(t *testing.T) {
+	t.Parallel()
+	epoch := uint64(2)
+	b := New(Config{FailureThreshold: 1, ResetTimeout: 3600, Epoch: func() uint64 { return epoch }})
+	_ = b.Execute(func() error { return errors.New("down") })
+	epoch = 1 // a reading taken earlier that arrives late
+	if b.Ready() {
+		t.Fatal("an older epoch reading reset the breaker")
+	}
+}
+
+// Two calls run at once. One is rate limited and opens the breaker. The other,
+// which began earlier, then ends: it neither closes the breaker nor changes
+// its cooldown.
+func TestLateOutcomeLeavesAnOpenBreakerAlone(t *testing.T) {
+	t.Parallel()
+	b := New(Config{FailureThreshold: 1, ResetTimeout: 3600})
+	early, limited := b.Mark(), b.Mark()
+	b.Record(limited, &RateLimitError{After: 3600})
+	if b.Ready() {
+		t.Fatal("a rate limit should open the breaker")
+	}
+	b.Record(early, nil)
+	if b.Ready() || b.State() != StateOpen {
+		t.Fatal("a call that began earlier closed the open breaker")
+	}
+	b.Record(early, ErrRateLimit)
+	b.mu.Lock()
+	after := b.rateLimitAfter
+	b.mu.Unlock()
+	if after != 3600 {
+		t.Fatalf("a late failure changed the cooldown to %v", after)
+	}
+}
