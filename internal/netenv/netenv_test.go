@@ -186,6 +186,166 @@ func TestRemovedSystemCAIsNoLongerTrusted(t *testing.T) {
 	}
 }
 
+// The last system bundle goes away with nothing in its place. The copy of the
+// store taken at startup, which still holds the CA, is not used again.
+func TestRemovedSystemBundleIsNoLongerTrusted(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	removed, err := os.ReadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	atStartup := x509.NewCertPool()
+	atStartup.AppendCertsFromPEM(removed)
+	box := newMachine()
+	m := New(Options{
+		Getenv:    func(string) string { return "" },
+		Now:       func() time.Time { box.mu.Lock(); defer box.mu.Unlock(); return box.now },
+		BaseRoots: atStartup,
+		SystemCA:  func() []string { return []string{caFile} },
+	})
+	rt := NewTransport(TransportOptions{Manager: m, Dial: dialTo(srv)})
+	if got, err := get(t, rt, "https://example.com/"); got != "origin" {
+		t.Fatalf("with the CA in the system store: %q, %v", got, err)
+	}
+	if err := os.Remove(caFile); err != nil {
+		t.Fatal(err)
+	}
+	box.advance(checkEvery + time.Second)
+	rt.CloseIdleConnections()
+	if _, err := get(t, rt, "https://example.com/"); err == nil {
+		t.Fatal("a CA whose bundle was removed is still trusted")
+	}
+}
+
+// The browser signs in to a proxy only where that proxy is the first route. A
+// proxy the script names after DIRECT is not one the page would use.
+func TestRoutesThroughMeansTheFirstRoute(t *testing.T) {
+	t.Parallel()
+	pac, err := compilePAC(`function FindProxyForURL(u, h) {
+		if (h == "direct-first.test") return "DIRECT; PROXY corp:3128";
+		if (h == "second.test") return "PROXY other:3128; PROXY corp:3128";
+		return "PROXY corp:3128; DIRECT";
+	}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := newMachine()
+	m := box.manager()
+	s := m.current(t.Context(), checkEvery)
+	s.pac = pac
+	at := func(host string) bool {
+		return m.RoutesThrough(&url.URL{Scheme: "https", Host: host}, "http://corp:3128")
+	}
+	if !at("site.test") {
+		t.Error("the first proxy of the list is not seen as the route")
+	}
+	if at("direct-first.test") {
+		t.Error("a proxy named after DIRECT counts as the route")
+	}
+	if at("second.test") {
+		t.Error("a second proxy counts as the route while the first is in use")
+	}
+	// With the first one marked unreachable, the second is what requests use.
+	s.dead.Store("http://other:3128", box.now.Add(deadProxyFor))
+	if !at("second.test") {
+		t.Error("the second proxy is not the route though the first is skipped")
+	}
+}
+
+// HTTP_PROXY and HTTPS_PROXY can differ, and one of them can be unset. The
+// browser gets the same routes as the server's own requests.
+func TestBrowserProxyKeepsEachSchemesProxy(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct{ plain, secure, want string }{
+		{"", "", ""},
+		{"http://p:1", "http://p:1", "http://p:1"},
+		{"", "http://s:2", "https=http://s:2"},
+		{"http://p:1", "", "http=http://p:1"},
+		{"http://p:1", "http://user:pw@s:2", "http=http://p:1;https=http://s:2"},
+		{"socks5h://p:1", "socks5h://p:1", "socks5://p:1"},
+	} {
+		box := newMachine()
+		box.set("HTTP_PROXY", c.plain)
+		box.set("HTTPS_PROXY", c.secure)
+		if got, _ := box.manager().BrowserProxy(); got != c.want {
+			t.Errorf("HTTP_PROXY=%q HTTPS_PROXY=%q: %q, want %q", c.plain, c.secure, got, c.want)
+		}
+	}
+}
+
+// The first reading of the settings can take a while (a slow PAC server). A
+// request whose own time runs out meanwhile returns, and the reading goes on
+// for everyone else.
+func TestFirstReadingDoesNotHoldACallerPastItsDeadline(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	m := New(Options{
+		Getenv:    func(string) string { return "" },
+		System:    func(context.Context) SystemProxy { <-release; return SystemProxy{} },
+		BaseRoots: x509.NewCertPool(),
+	})
+	for range 2 { // the caller that starts the reading, and one that joins it
+		ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+		start := time.Now()
+		s := m.current(ctx, checkEvery)
+		cancel()
+		if s == nil || time.Since(start) > 2*time.Second {
+			t.Fatalf("a caller out of time waited %s for the first reading (settings %v)", time.Since(start), s)
+		}
+	}
+	close(release)
+	if s := m.current(t.Context(), checkEvery); s == nil || m.Generation() != 0 {
+		t.Fatal("the reading did not finish for later callers")
+	}
+}
+
+// A request that a check refuses still has its body closed, as every
+// RoundTripper must.
+func TestRefusedRequestBodyIsClosed(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("refused by policy")
+	box := newMachine()
+	box.set("HTTPS_PROXY", "http://127.0.0.1:9")
+	for name, opts := range map[string]TransportOptions{
+		"before any route": {Manager: box.manager(), Check: func(context.Context, *url.URL) error { return refused }},
+		"before the proxy": {Manager: box.manager(), CheckProxied: func(context.Context, *url.URL) error { return refused }},
+	} {
+		body := &closeCounter{Reader: strings.NewReader("data")}
+		req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "https://example.com/", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := NewTransport(opts).RoundTrip(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		if !errors.Is(err, refused) {
+			t.Errorf("%s: %v, want the refusal", name, err)
+		}
+		if body.closed != 1 {
+			t.Errorf("%s: the body was closed %d times, want once", name, body.closed)
+		}
+	}
+}
+
+type closeCounter struct {
+	io.Reader
+	closed int
+}
+
+func (c *closeCounter) Close() error { c.closed++; return nil }
+
+// A proxy's refusal that arrives only as text is explained like a typed one.
+func TestExplainReadsAProxyRefusalFromText(t *testing.T) {
+	t.Parallel()
+	typed := &ProxyError{Proxy: "corp:3128", Status: http.StatusForbidden}
+	asText := errors.New("browser: " + typed.Error())
+	if Explain(asText) == "" || Explain(asText) != Explain(typed) {
+		t.Errorf("text %q explained as %q, typed as %q", asText, Explain(asText), Explain(typed))
+	}
+}
+
 // anotherCA is a certificate authority that signed nothing, in PEM.
 func anotherCA(t *testing.T) []byte {
 	t.Helper()

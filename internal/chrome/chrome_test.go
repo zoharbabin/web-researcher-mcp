@@ -200,14 +200,16 @@ func TestNoPreloadingKeepsOtherSettings(t *testing.T) {
 		t.Error("the settings were rewritten though nothing changed")
 	}
 
-	// A file that is not JSON is replaced.
-	if err := os.WriteFile(path, []byte("not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := noPreloadingSetting(dir); err != nil {
-		t.Fatal(err)
-	}
-	if raw, _ = os.ReadFile(path); string(raw) != `{"net":{"network_prediction_options":2}}` {
-		t.Errorf("unreadable settings became %s", raw)
+	// A file that holds no settings object is replaced.
+	for _, bad := range []string{"not json", "null", `{"net":null}`, `{"net":7}`} {
+		if err := os.WriteFile(path, []byte(bad), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := noPreloadingSetting(dir); err != nil {
+			t.Fatal(err)
+		}
+		if raw, _ = os.ReadFile(path); string(raw) != `{"net":{"network_prediction_options":2}}` {
+			t.Errorf("settings %q became %s", bad, raw)
+		}
 	}
 }

@@ -203,8 +203,8 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 		}
 		// Unless the caller named an internal site (ALLOW_PRIVATE_HOSTS), nothing
 		// this call finds may lead to one.
-		listed := scraper.ListedURL("https://" + domain)
-		if input.URL == "" || !listed {
+		listed, named := listedBrandSite(input.URL, domain)
+		if !named {
 			ctx = scraper.FoundElsewhere(ctx)
 		}
 
@@ -212,7 +212,7 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 		// its own pages, so that answer is kept apart from the one for a call
 		// that named the site.
 		cacheKey := brandCacheKey(domain, depth) + deps.Scraper.PolicyTag()
-		if listed && input.URL == "" {
+		if listed && !named {
 			cacheKey += "|by-name"
 		}
 		if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok && meta != nil {
@@ -325,6 +325,22 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 }
 
 // ─── Domain resolution ─────────────────────────────────────────────────────
+
+// listedBrandSite reports whether domain, the site a brand lookup settled on,
+// is a listed internal site (ALLOW_PRIVATE_HOSTS), and whether the caller
+// named it. The caller's own address has to be listed as written: the domain
+// is a shortened form of it ("www." and other labels dropped), and a listed
+// name does not open for an address that merely shortens to it.
+func listedBrandSite(callerURL, domain string) (listed, named bool) {
+	listed = scraper.ListedURL("https://" + domain)
+	if !listed || callerURL == "" {
+		return listed, false
+	}
+	if !strings.Contains(callerURL, "://") {
+		callerURL = "https://" + callerURL
+	}
+	return true, scraper.ListedURL(callerURL)
+}
 
 func resolveBrandDomain(ctx context.Context, deps Dependencies, rawURL, companyName string) (domain, name string, err error) {
 	if rawURL != "" {

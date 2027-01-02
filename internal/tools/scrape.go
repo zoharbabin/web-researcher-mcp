@@ -903,6 +903,9 @@ func writeNegCache(ctx context.Context, deps Dependencies, url string, se *scrap
 	if errors.Is(se, chrome.ErrDownloading) {
 		return // the next try has a browser
 	}
+	if netenv.Explain(se) != "" {
+		return // a certificate or proxy setting: the user is about to fix it
+	}
 	val := strconv.Itoa(int(se.Kind)) + "\x00" + se.Message
 	deps.Cache.Set(ctx, negCacheKey(url)+deps.Scraper.PolicyTag(), []byte(val), negCacheTTL(se.Kind))
 }

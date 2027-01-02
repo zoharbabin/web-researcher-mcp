@@ -665,7 +665,7 @@ func validateURLHost(ctx context.Context, rawURL string, allowPrivate bool) erro
 	if err != nil {
 		return err
 	}
-	return validateTarget(ctx, u.Hostname(), allowPrivate)
+	return validateURLTarget(ctx, u, allowPrivate)
 }
 
 // servedAppShell requests the page again and reports whether the answer is an

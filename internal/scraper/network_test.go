@@ -8,6 +8,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -230,5 +233,39 @@ func TestSlowDNSAnswerIsStillUsed(t *testing.T) {
 	delay.Store(0)
 	if err := checkTarget(context.Background(), "late.example.org", false, true); !errors.Is(err, ErrSSRFBlocked) {
 		t.Errorf("after the late private answer, got %v, want a refusal", err)
+	}
+}
+
+// A PAC script can send one path of a host to the proxy and the rest direct.
+// A name that only the proxy resolves is then fine for the first and unknown
+// for the second, so the check is made for the URL, not the host alone.
+func TestBrowserTargetIsCheckedForItsOwnRoute(t *testing.T) {
+	pacFile := filepath.Join(t.TempDir(), "proxy.pac")
+	script := `function FindProxyForURL(u, h) { return u.indexOf("/reports/") > 0 ? "PROXY 127.0.0.1:9" : "DIRECT"; }`
+	if err := os.WriteFile(pacFile, []byte(script), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	useNetwork(t, netenv.Options{
+		Getenv: func(string) string { return "" },
+		System: func(context.Context) netenv.SystemProxy {
+			return netenv.SystemProxy{PACURL: "file://" + filepath.ToSlash(pacFile)}
+		},
+	})
+	// No name gets an answer here in time.
+	testDNS(t, func(string) (net.IP, time.Duration) { return net.ParseIP("93.184.216.34"), 10 * time.Second })
+	check := func(raw string) error {
+		u, err := url.Parse(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		return validateURLTarget(ctx, u, false)
+	}
+	if err := check("http://only-the-proxy.test/reports/q3"); err != nil {
+		t.Errorf("a URL the script sends to the proxy: %v", err)
+	}
+	if err := check("http://only-the-proxy.test/home"); err == nil {
+		t.Error("a URL the script sends direct passed though its name does not resolve")
 	}
 }

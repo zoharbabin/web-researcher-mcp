@@ -58,6 +58,11 @@ func TestListedHostOpensAndNothingElse(t *testing.T) {
 	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
 	defer p.Close()
 	before := p.PolicyTag()
+	// Default settings have a tag too, so that a cache entry from a version
+	// without tags, written under any settings, is not read back.
+	if before == "" {
+		t.Error("default settings have no cache tag")
+	}
 	if _, err := p.Scrape(context.Background(), byName, 5000); err == nil {
 		t.Fatal("a private host was read without being listed")
 	}

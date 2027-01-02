@@ -143,11 +143,16 @@ func (m *Manager) loadRoots(prev *state) (pool *x509.CertPool, info []string, pr
 			fromFiles = fromFiles || system[p]
 		}
 	}
-	if len(bundles) == 0 {
+	// The store as it is now, where its files can be read. Otherwise the copy
+	// Go took at startup. Once the files were the store, that copy is not used
+	// again: it still holds what was removed from them since.
+	if fromFiles {
+		m.systemCARead.Store(true)
+	}
+	fromFiles = m.systemCARead.Load()
+	if len(bundles) == 0 && !fromFiles {
 		return nil, nil, fp.String()
 	}
-	// The store as it is now, where its files can be read. Otherwise the copy
-	// Go took at startup.
 	if fromFiles {
 		pool = x509.NewCertPool()
 	} else {

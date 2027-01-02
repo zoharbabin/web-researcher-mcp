@@ -18,6 +18,7 @@ import (
 	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
 	"github.com/zoharbabin/web-researcher-mcp/internal/metrics"
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
 	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/session"
 )
@@ -804,5 +805,28 @@ func TestBrowserDownloadingIsRetried(t *testing.T) {
 	te := scrapeErrorToToolError(se)
 	if !te.Retryable || te.SuggestedAction != ActionRetryAfterDelay {
 		t.Errorf("tool error = %+v", te)
+	}
+}
+
+// A failure caused by the machine's certificate or proxy settings is not
+// remembered: once the user fixes the setting, the next scrape tries again.
+func TestNegCacheSkipsNetworkSettingsFailures(t *testing.T) {
+	deps := setupTestDeps()
+	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 1})
+	ctx := context.Background()
+	for name, se := range map[string]*scraper.ScrapeError{
+		"untrusted certificate": {Kind: scraper.ErrNetwork, Message: "network error: tls: failed to verify certificate: x509: certificate signed by unknown authority"},
+		"proxy sign-in":         {Kind: scraper.ErrNetwork, Message: "network error", Cause: &netenv.ProxyError{Proxy: "corp:3128", Status: http.StatusProxyAuthRequired}},
+	} {
+		url := "https://settings.example.com/" + strings.ReplaceAll(name, " ", "-")
+		writeNegCache(ctx, deps, url, se)
+		if negCacheLookup(ctx, deps, url) != nil {
+			t.Errorf("%s: the failure was remembered", name)
+		}
+	}
+	// Any other failure still is.
+	writeNegCache(ctx, deps, "https://settings.example.com/blocked", &scraper.ScrapeError{Kind: scraper.ErrBlocked, Message: "HTTP 403"})
+	if negCacheLookup(ctx, deps, "https://settings.example.com/blocked") == nil {
+		t.Error("an ordinary failure was not remembered")
 	}
 }

@@ -112,6 +112,12 @@ func privateHostsOpen(ctx context.Context, host string) bool {
 	return !closed && isPrivateHost(host)
 }
 
+// privateHostsOpenTo reports work that started on a listed host.
+func privateHostsOpenTo(ctx context.Context) bool {
+	closed, _ := ctx.Value(publicOnly{}).(bool)
+	return !closed && privateHosts.Load() != nil && len(privateHosts.Load().entries) > 0
+}
+
 // FoundElsewhere marks work on a URL that the caller did not name: one found
 // on a page, or in the answer of a public service. Such work cannot reach a
 // listed host, since fetching the URL would count as starting there.
@@ -230,7 +236,8 @@ func PrivateHostHint(rawURL string, se *ScrapeError) string {
 
 // PolicyTag changes when a setting that decides what may be read changes. Callers
 // add it to cache keys, so an old refusal or page does not outlive the setting.
-// It is "" with default settings.
+// Default settings have a tag too: an entry written before there were tags,
+// under whatever settings were in force then, is not read back.
 func (p *Pipeline) PolicyTag() string {
 	if p == nil {
 		return ""
@@ -238,9 +245,6 @@ func (p *Pipeline) PolicyTag() string {
 	var private []string
 	if l := privateHosts.Load(); l != nil {
 		private = l.entries
-	}
-	if !p.config.AllowPrivateIPs && len(private) == 0 && !p.restricted() {
-		return ""
 	}
 	sum := sha256.Sum256(fmt.Appendf(nil, "%t|%q|%q", p.config.AllowPrivateIPs, private, p.config.AllowedDomains))
 	return "|" + hex.EncodeToString(sum[:8])

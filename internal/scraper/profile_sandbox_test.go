@@ -17,16 +17,21 @@ func TestProfileSandboxedFramesAreGuarded(t *testing.T) {
 	if !chromeAvailable() {
 		t.Skip("no browser installed")
 	}
-	var offSite atomic.Int32
+	var offSite, ran atomic.Int32
 	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		offSite.Add(1)
 		_, _ = io.WriteString(w, "<html><body>another site</body></html>")
 	}))
 	defer other.Close()
-	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ran" {
+			ran.Add(1)
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
+		// The image is on the page's own site: it shows that the frame ran.
 		_, _ = io.WriteString(w, "<html><body><article>"+strings.Repeat("<p>ordinary text for the reader to extract.</p>", 10)+"</article>"+
-			`<iframe sandbox="allow-scripts" srcdoc='<iframe src="`+other.URL+`/doc"></iframe><script>location.href="`+other.URL+`/nav"</script>'></iframe></body></html>`)
+			`<iframe sandbox="allow-scripts" srcdoc='<img src="http://`+strings.Replace(r.Host, "127.0.0.1", "localhost", 1)+`/ran"><iframe src="`+other.URL+`/doc"></iframe><script>addEventListener("load",function(){location.href="`+other.URL+`/nav"})</script>'></iframe></body></html>`)
 	}))
 	defer site.Close()
 
@@ -39,6 +44,9 @@ func TestProfileSandboxedFramesAreGuarded(t *testing.T) {
 		t.Logf("scrape: %v", err) // stopping the scrape is fine too
 	}
 	time.Sleep(time.Second)
+	if ran.Load() == 0 {
+		t.Fatal("the sandboxed frame never ran, so the check below would prove nothing")
+	}
 	if n := offSite.Load(); n != 0 {
 		t.Errorf("the sandboxed frame opened %d documents on another site", n)
 	}

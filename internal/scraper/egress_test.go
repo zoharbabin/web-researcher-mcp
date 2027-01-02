@@ -474,11 +474,23 @@ func TestIsolatedBrowserScrapesShareNoCookies(t *testing.T) {
 // A public page may not reach a listed internal site, by any door.
 func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 	var internal atomic.Int32
+	var wikiMu sync.Mutex
+	var wikiPaths []string
 	wiki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Logf("listed site got %s %s upgrade=%q", r.Method, r.URL.Path, r.Header.Get("Upgrade"))
 		internal.Add(1)
+		wikiMu.Lock()
+		wikiPaths = append(wikiPaths, r.URL.Path)
+		wikiMu.Unlock()
 		w.Header().Set("Content-Type", "text/html")
-		_, _ = io.WriteString(w, "<html><body>"+strings.Repeat("<p>internal wiki secret text here</p>", 10)+"</body></html>")
+		switch r.URL.Path {
+		case "/out-and-back": // to a public site, which sends the request back in
+			http.Redirect(w, r, "http://site.test/redirect", http.StatusFound)
+		case "/embeds": // a public page in a frame
+			_, _ = io.WriteString(w, "<html><body>"+longArticle+`<iframe src="http://site.test/script"></iframe></body></html>`)
+		default:
+			_, _ = io.WriteString(w, "<html><body>"+strings.Repeat("<p>internal wiki secret text here</p>", 10)+"</body></html>")
+		}
 	}))
 	defer wiki.Close()
 	wikiURL := strings.Replace(wiki.URL, "127.0.0.1", "localhost", 1)
@@ -552,6 +564,34 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 	res, err := p.Scrape(context.Background(), wikiURL+"/home", 5000)
 	if err != nil || !strings.Contains(res.Content, "internal wiki secret") {
 		t.Fatalf("the listed site itself: %v", err)
+	}
+
+	// A listed page does not lend its reach to a public one it brings in: not
+	// to a site it redirects to, and not to a page it shows in a frame.
+	for _, raw := range []bool{false, true} {
+		if raw {
+			res, _ = p.ScrapeRaw(context.Background(), wikiURL+"/out-and-back", 5000)
+		} else {
+			res, _ = p.Scrape(context.Background(), wikiURL+"/out-and-back", 5000)
+		}
+		if res != nil && strings.Contains(res.Content, "internal wiki secret") {
+			t.Errorf("raw=%v: a public site sent the request back to the listed one", raw)
+		}
+	}
+	if chromeAvailable() {
+		if _, err := p.scrapeBrowser(context.Background(), wikiURL+"/embeds", 5000, false); err != nil {
+			t.Errorf("a listed page with a public frame: %v", err)
+		}
+		_, _ = p.scrapeBrowser(context.Background(), wikiURL+"/out-and-back", 5000, false)
+	}
+	time.Sleep(time.Second)
+	wikiMu.Lock()
+	defer wikiMu.Unlock()
+	for _, path := range wikiPaths {
+		switch path {
+		case "/r", "/f", "/i", "/s":
+			t.Errorf("a public page reached the listed site at %s", path)
+		}
 	}
 }
 

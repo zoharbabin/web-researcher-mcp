@@ -53,7 +53,9 @@ type Manager struct {
 	state   *state
 	checked time.Time
 	pacAt   time.Time     // when the PAC script was last fetched
-	reading chan struct{} // open while one caller re-reads the settings
+	reading chan struct{} // open while the settings are read again
+
+	systemCARead atomic.Bool // the system CA files have been the store once
 }
 
 // state is one immutable reading of the settings.
@@ -130,9 +132,11 @@ func Init() *Manager {
 }
 
 // current returns the settings, re-reading them once they are older than maxAge.
-// One caller reads at a time, without the lock: the rest carry on with the old
-// settings, except those who just saw a failure and wait for the new ones.
+// One read runs at a time, on its own: the caller that started it waits for
+// it, and so do those who just saw a failure. The rest carry on with the old
+// settings. Nobody waits past their own deadline.
 func (m *Manager) current(ctx context.Context, maxAge time.Duration) *state {
+	mine := false // this caller started the read
 	m.mu.Lock()
 	for {
 		if m.state != nil && m.fresh(maxAge) {
@@ -140,49 +144,68 @@ func (m *Manager) current(ctx context.Context, maxAge time.Duration) *state {
 			return m.state
 		}
 		if m.reading == nil {
-			break
+			m.reading, mine = make(chan struct{}), true
+			// A caller that gives up must not leave everyone with half-read
+			// settings, so the read does not end with it.
+			go m.refresh(context.WithoutCancel(ctx), maxAge, m.reading)
 		}
 		old, done := m.state, m.reading
 		m.mu.Unlock()
-		if old != nil && maxAge >= checkEvery {
+		if old != nil && maxAge >= checkEvery && !mine {
 			return old
 		}
 		select {
 		case <-done:
+			if mine {
+				m.mu.Lock()
+				defer m.mu.Unlock()
+				return m.state
+			}
 		case <-ctx.Done():
 			if old != nil {
 				return old
 			}
-			<-done
+			// No settings yet, and this caller is out of time: whatever it
+			// does next ends on its context. It gets empty settings for that.
+			return &state{}
 		}
 		m.mu.Lock()
 	}
-	prev, pacAt, done := m.state, m.pacAt, make(chan struct{})
-	m.reading = done
-	m.mu.Unlock()
+}
 
-	// A caller that gives up must not leave everyone with half-read settings.
-	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+// refresh takes one new reading and closes done.
+func (m *Manager) refresh(ctx context.Context, maxAge time.Duration, done chan struct{}) {
+	m.mu.Lock()
+	prev, pacAt := m.state, m.pacAt
+	m.mu.Unlock()
+	next := prev
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("reading the network settings failed", "reason", fmt.Sprint(r))
+			if next == nil {
+				next = &state{}
+			}
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		if prev == nil || next.print != prev.print {
+			if prev != nil {
+				next.gen = prev.gen + 1
+				slog.Info("network settings changed", "proxy", next.proxySummary(), "caFiles", next.caInfo)
+			}
+			m.state = next
+		}
+		m.checked, m.pacAt, m.reading = m.opts.Now(), pacAt, nil
+		close(done)
+	}()
+	readCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	pacAge := pacMaxAge
 	if maxAge < checkEvery {
 		// A request just failed: the script may have changed.
 		pacAge = checkEvery
 	}
-	next, pacAt := m.read(readCtx, prev, pacAt, pacAge)
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if prev == nil || next.print != prev.print {
-		if prev != nil {
-			next.gen = prev.gen + 1
-			slog.Info("network settings changed", "proxy", next.proxySummary(), "caFiles", next.caInfo)
-		}
-		m.state = next
-	}
-	m.checked, m.pacAt, m.reading = m.opts.Now(), pacAt, nil
-	close(done)
-	return m.state
+	next, pacAt = m.read(readCtx, prev, pacAt, pacAge)
 }
 
 // fresh reports whether the settings are young enough to use. After a failure
@@ -246,22 +269,36 @@ func (m *Manager) RootCAs() *x509.CertPool {
 
 // BrowserProxy returns Chromium flag values for a proxy set by environment
 // variables. Both are empty otherwise: Chromium reads system settings itself.
+// Each scheme gets its own proxy, and one with none set goes direct, as in the
+// server's own requests.
 func (m *Manager) BrowserProxy() (server, bypass string) {
 	s := m.current(context.Background(), checkEvery)
-	u := s.env.https
-	if u == nil {
-		u = s.env.http
-	}
-	if u == nil {
-		return "", ""
-	}
 	// Chromium takes no credentials on the command line and does its own DNS
 	// for every SOCKS 5 proxy.
-	scheme := u.Scheme
-	if scheme == "socks5h" {
-		scheme = "socks5"
+	show := func(u *url.URL) string {
+		if u == nil {
+			return ""
+		}
+		scheme := u.Scheme
+		if scheme == "socks5h" {
+			scheme = "socks5"
+		}
+		return scheme + "://" + u.Host
 	}
-	return scheme + "://" + u.Host, browserBypass(s.env.noProxy)
+	plain, secure := show(s.env.http), show(s.env.https)
+	switch {
+	case plain == "" && secure == "":
+		return "", ""
+	case plain == secure:
+		server = secure
+	case plain == "":
+		server = "https=" + secure
+	case secure == "":
+		server = "http=" + plain
+	default:
+		server = "http=" + plain + ";https=" + secure
+	}
+	return server, browserBypass(s.env.noProxy)
 }
 
 // browserBypass turns NO_PROXY into Chromium's list, where a domain does not
@@ -299,13 +336,27 @@ func (m *Manager) Proxied(host string) bool {
 	return false
 }
 
-// RoutesThrough reports whether the settings name server, in the form of
-// Chromium's proxy-server setting, as a proxy for u.
+// ProxiedURL reports whether a request to u would first go to a proxy. Unlike
+// Proxied it asks for u itself: a PAC script may route by scheme, port or path.
+func (m *Manager) ProxiedURL(u *url.URL) bool {
+	routes := m.current(context.Background(), checkEvery).proxiesFor(u)
+	return len(routes) > 0 && routes[0] != nil
+}
+
+// RoutesThrough reports whether server, in the form of Chromium's proxy-server
+// setting, is where the settings send u first. A proxy they name only after a
+// direct connection, or after another proxy that is in use, does not count.
 func (m *Manager) RoutesThrough(u *url.URL, server string) bool {
-	for _, p := range m.current(context.Background(), checkEvery).proxiesFor(u) {
-		if p != nil && p.Scheme+"://"+p.Host == server {
-			return true
+	s := m.current(context.Background(), checkEvery)
+	now := m.opts.Now()
+	for _, p := range s.proxiesFor(u) {
+		if p == nil {
+			return false
 		}
+		if until, ok := s.dead.Load(p.String()); ok && now.Before(until.(time.Time)) {
+			continue // skipped by the transport too
+		}
+		return p.Scheme+"://"+p.Host == server
 	}
 	return false
 }

@@ -51,8 +51,8 @@ func noPreloadingSetting(userDataDir string) error {
 	case err == nil:
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.UseNumber() // large numbers stay as written
-		if dec.Decode(&prefs) != nil {
-			prefs = map[string]any{} // unreadable: Chrome would reset it too
+		if dec.Decode(&prefs) != nil || prefs == nil {
+			prefs = map[string]any{} // unreadable, or "null": Chrome would reset it too
 		}
 	case !errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("chrome: reading the profile's settings: %w", err)

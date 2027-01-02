@@ -281,3 +281,29 @@ func TestBrandLookupByNameDoesNotReuseANamedSitesAnswer(t *testing.T) {
 		t.Errorf("the lookup by name returned the named call's answer: %s", out)
 	}
 }
+
+// The site a brand lookup settles on is a shortened form of the caller's
+// address. A listed name opens only for an address that is itself listed.
+func TestBrandLookupNeedsTheCallersOwnAddressListed(t *testing.T) {
+	if err := scraper.SetPrivateHosts([]string{"wiki.corp.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scraper.SetPrivateHosts(nil) })
+	for _, c := range []struct {
+		caller        string
+		listed, named bool
+	}{
+		{"https://wiki.corp.invalid/brand", true, true},
+		{"wiki.corp.invalid", true, true},
+		{"https://www.wiki.corp.invalid", true, false},
+		{"https://evil.wiki.corp.invalid/", true, false},
+		{"", true, false},
+	} {
+		if listed, named := listedBrandSite(c.caller, "wiki.corp.invalid"); listed != c.listed || named != c.named {
+			t.Errorf("%q: listed=%v named=%v, want %v %v", c.caller, listed, named, c.listed, c.named)
+		}
+	}
+	if listed, named := listedBrandSite("https://example.com", "example.com"); listed || named {
+		t.Error("a public site counts as listed")
+	}
+}

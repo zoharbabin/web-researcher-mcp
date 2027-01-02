@@ -20,15 +20,9 @@ import (
 // CheckProxied. It is for callers that speak their own protocol over the
 // connection, such as a proxy serving a browser.
 func (t *Transport) DialTunnel(ctx context.Context, addr string) (net.Conn, error) {
-	_, port, err := net.SplitHostPort(addr)
-	if err != nil {
-		return nil, err
-	}
-	scheme := "https"
-	if port == "80" {
-		scheme = "http"
-	}
-	return t.DialTunnelFor(ctx, &url.URL{Scheme: scheme, Host: addr})
+	// A tunnel request names a host and port and no scheme. It is routed as
+	// https on every port: that is what a browser tunnels, WebSockets included.
+	return t.DialTunnelFor(ctx, &url.URL{Scheme: "https", Host: addr})
 }
 
 // DialTunnelFor is DialTunnel to target's host and port, with the route picked

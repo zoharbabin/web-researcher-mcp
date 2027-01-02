@@ -167,7 +167,7 @@ func newStealthClient(allowPrivateIPs bool) *http.Client {
 			if len(via) >= maxRedirects {
 				return http.ErrUseLastResponse
 			}
-			if leadsInward(via[0].URL, req.URL, allowPrivateIPs) {
+			if leadsInward(via[len(via)-1].URL, req.URL, allowPrivateIPs) {
 				return ErrSSRFBlocked
 			}
 			applyBrowserHeaders(req)

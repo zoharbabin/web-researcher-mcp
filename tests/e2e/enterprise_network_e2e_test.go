@@ -197,7 +197,9 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
-func TestEnterpriseNetwork(t *testing.T) {
+// Named TestMCPLifecycle_ so that the PR workflow's E2E step, which picks
+// tests by prefix, runs it.
+func TestMCPLifecycle_EnterpriseNetwork(t *testing.T) {
 	corp := &corporateProxy{t: t, hosts: map[string]int{}}
 	caPEM := corp.rotate()
 	proxy := httptest.NewServer(corp)

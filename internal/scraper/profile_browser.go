@@ -121,21 +121,25 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 	// the browser connects by itself.
 	var offSite atomic.Pointer[string]
 	var offList atomic.Bool
-	var hostVerdicts sync.Map // host -> public (bool)
-	public := func(host string) bool {
-		if host == "" {
+	var hostVerdicts sync.Map // host and route -> public (bool)
+	public := func(u *url.URL) bool {
+		if u.Hostname() == "" {
 			return true
 		}
-		if v, ok := hostVerdicts.Load(host); ok {
+		// A verdict holds for the route it was made for.
+		key := hostRoute{u.Hostname(), proxiedURL(u)}
+		if v, ok := hostVerdicts.Load(key); ok {
 			return v.(bool)
 		}
 		// Not ctx: the page is still guarded while it closes, after ctx ends.
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		ok := validateTarget(lookup, host, p.config.AllowPrivateIPs) == nil
-		hostVerdicts.Store(host, ok)
+		ok := checkTarget(lookup, key.host, p.config.AllowPrivateIPs, key.proxied) == nil
+		hostVerdicts.Store(key, ok)
 		return ok
 	}
+	// As in guardPage: no public document in a page that may reach listed hosts.
+	inward := !p.config.AllowPrivateIPs && privateHostsOpenTo(ctx)
 	allow := func(u *url.URL, isDoc bool) bool {
 		if u == nil {
 			return false
@@ -145,7 +149,11 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 			offList.Store(true)
 			return false
 		}
-		if blockProfileRequest(isDoc, u.String(), host, spec.Domain, public) {
+		if isDoc && inward && host != "" && !isPrivateHost(host) {
+			offSite.CompareAndSwap(nil, &host)
+			return false
+		}
+		if blockProfileRequest(isDoc, u.String(), host, spec.Domain, func(string) bool { return public(u) }) {
 			if isDoc && !onProfileSite(u.String(), spec.Domain) {
 				offSite.CompareAndSwap(nil, &host)
 			}

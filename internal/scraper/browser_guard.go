@@ -57,19 +57,26 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 		}
 	}
 	g := &pageGuard{page: page}
-	var seen sync.Map // host -> error
-	check := func(host string) error {
-		if v, ok := seen.Load(host); ok {
+	var seen sync.Map // host and route -> error
+	check := func(u *url.URL) error {
+		// A verdict holds for the route it was made for: a name only the
+		// proxy resolves is fine through the proxy and unknown without it.
+		key := hostRoute{u.Hostname(), proxiedURL(u)}
+		if v, ok := seen.Load(key); ok {
 			err, _ := v.(error)
 			return err
 		}
 		// Not ctx: the page is still guarded while it closes, after ctx ends.
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err := validateTarget(lookup, host, p.config.AllowPrivateIPs)
-		seen.Store(host, err)
+		err := checkTarget(lookup, key.host, p.config.AllowPrivateIPs, key.proxied)
+		seen.Store(key, err)
 		return err
 	}
+	// A page that starts on a listed host may reach listed hosts as long as it
+	// lives. A public document loaded into it would have that reach too, so
+	// none is: not as a frame, and not as the page itself.
+	inward := !p.config.AllowPrivateIPs && privateHostsOpenTo(ctx)
 	allow := func(u *url.URL, document bool) bool {
 		if u == nil {
 			return false
@@ -83,7 +90,11 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 			g.refused.Store(true)
 			return false
 		}
-		err := check(u.Hostname())
+		if document && inward && !isPrivateHost(u.Hostname()) {
+			g.refused.Store(true)
+			return false
+		}
+		err := check(u)
 		if err == nil && route.via == nil && !onSignInRoute(route.upstream, u) {
 			err = errOffRoute
 		}
@@ -113,6 +124,12 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 	}
 	g.stop = func() { stopFrames(); stop() }
 	return g, nil
+}
+
+// hostRoute is a host and whether requests for it go to a proxy first.
+type hostRoute struct {
+	host    string
+	proxied bool
 }
 
 // onSignInRoute reports whether the machine's network settings send u to

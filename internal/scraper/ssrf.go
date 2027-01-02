@@ -62,7 +62,9 @@ func NewSSRFSafeClientWithTimeout(allowPrivate bool, timeout time.Duration) *htt
 			if len(via) >= maxRedirects {
 				return fmt.Errorf("too many redirects")
 			}
-			if leadsInward(via[0].URL, req.URL, allowPrivate) {
+			// From the hop before, not the first: a listed site that sends the
+			// request to a public one does not lend that one its reach.
+			if leadsInward(via[len(via)-1].URL, req.URL, allowPrivate) {
 				return ErrSSRFBlocked
 			}
 			return nil
@@ -145,6 +147,21 @@ func isStandInIP(ctx context.Context, host string, ip net.IP) bool {
 // validateTarget checks a host that the browser will dial.
 func validateTarget(ctx context.Context, host string, allowPrivate bool) error {
 	return checkTarget(ctx, host, allowPrivate, netenv.Default().Proxied(host))
+}
+
+// proxiedURL reports whether the browser's request for u goes to a proxy
+// first. It is asked for u itself where the settings can tell URLs of one
+// host apart (scheme, port, and for plain HTTP the path).
+func proxiedURL(u *url.URL) bool {
+	if u.Scheme == "http" || u.Scheme == "https" {
+		return netenv.Default().ProxiedURL(u)
+	}
+	return netenv.Default().Proxied(u.Hostname())
+}
+
+// validateURLTarget is validateTarget for a URL the browser will request.
+func validateURLTarget(ctx context.Context, u *url.URL, allowPrivate bool) error {
+	return checkTarget(ctx, u.Hostname(), allowPrivate, proxiedURL(u))
 }
 
 // ValidateTarget is validateTarget for callers that drive a browser themselves.

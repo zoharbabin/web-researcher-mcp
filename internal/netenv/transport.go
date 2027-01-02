@@ -61,6 +61,7 @@ func (t *Transport) manager() *Manager {
 func (t *Transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.opts.Check != nil {
 		if err := t.opts.Check(req.Context(), req.URL); err != nil {
+			closeBody(req) // a RoundTripper closes the body, sent or not
 			return nil, err
 		}
 	}
@@ -109,6 +110,9 @@ func (t *Transport) send(req *http.Request, s *state) (*http.Response, error) {
 			}
 			if t.opts.CheckProxied != nil {
 				if err := t.opts.CheckProxied(req.Context(), req.URL); err != nil {
+					if !used {
+						closeBody(req) // no transport took it
+					}
 					return nil, err
 				}
 			}
@@ -164,6 +168,12 @@ func (t *Transport) send(req *http.Request, s *state) (*http.Response, error) {
 		proxyErr = errors.New("netenv: no route to send the request")
 	}
 	return nil, proxyErr
+}
+
+func closeBody(req *http.Request) {
+	if req.Body != nil {
+		_ = req.Body.Close()
+	}
 }
 
 func (t *Transport) transportFor(s *state, proxy *url.URL) *http.Transport {
@@ -403,6 +413,8 @@ func Explain(err error) string {
 	case strings.Contains(msg, "proxy refused the connection: http 407"),
 		strings.Contains(msg, "err_proxy_auth"):
 		return signIn
+	case strings.Contains(msg, "proxy refused the connection: http 403"):
+		return refused
 	}
 	return ""
 }
