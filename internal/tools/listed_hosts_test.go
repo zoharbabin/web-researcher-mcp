@@ -365,3 +365,42 @@ func TestListedBrandSiteIsNotSentToBrandFetch(t *testing.T) {
 		t.Error("BrandFetch was not asked about a public site")
 	}
 }
+
+type countedSearch struct {
+	mockProviderWithURL
+	asked atomic.Int32
+}
+
+func (c *countedSearch) Web(ctx context.Context, p search.WebSearchParams) ([]search.SearchResult, error) {
+	c.asked.Add(1)
+	return c.mockProviderWithURL.Web(ctx, p)
+}
+
+// A name is looked up at outside services, so the host name of a listed site
+// is not accepted as one.
+func TestListedHostNameIsNotLookedUpAsACompanyName(t *testing.T) {
+	if err := scraper.SetPrivateHosts([]string{"wiki.corp.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scraper.SetPrivateHosts(nil) })
+	deps := setupTestDeps()
+	engine := &countedSearch{mockProviderWithURL: mockProviderWithURL{url: "https://example.com/"}}
+	deps.Search = engine
+	deps.Scraper = scraper.NewPipeline(scraper.PipelineConfig{ChromePath: scraper.ChromeDisabled})
+	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 4})
+
+	for _, name := range []string{"wiki.corp.invalid", "https://www.wiki.corp.invalid/brand"} {
+		_, res := callTool(t, deps, "brand_research", map[string]any{"company_name": name})
+		if out, _ := json.Marshal(res); !res.IsError || !strings.Contains(string(out), "url") {
+			t.Errorf("%s as a company name: %s", name, out)
+		}
+	}
+	if n := engine.asked.Load(); n != 0 {
+		t.Errorf("the search engine got %d queries with the listed name", n)
+	}
+	// Any other name is searched for as before.
+	callTool(t, deps, "brand_research", map[string]any{"company_name": "Acme Widgets"})
+	if engine.asked.Load() == 0 {
+		t.Error("an ordinary company name was not searched for")
+	}
+}

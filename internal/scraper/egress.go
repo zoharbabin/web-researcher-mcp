@@ -54,10 +54,12 @@ type signInSites struct {
 	proxy map[string]string // host:port -> proxy, as Chromium's proxy-server setting
 }
 
-// add records err if it is such a refusal for addr.
+// add records err if it is such a refusal for addr. A proxy that asks for a
+// name and password is not recorded: the browser has none to give, so the page
+// stays on the filtering proxy and the error says what to set.
 func (s *signInSites) add(addr string, err error) {
 	var refusal *netenv.ProxyError
-	if !errors.As(err, &refusal) || refusal.Status != http.StatusProxyAuthRequired {
+	if !errors.As(err, &refusal) || !refusal.BrowserSignIn() {
 		return
 	}
 	now := currentNetwork()

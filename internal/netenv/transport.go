@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -240,7 +241,7 @@ func (t *Transport) build(s *state, proxy *url.URL) *http.Transport {
 		tr.DialContext = plain.DialContext
 		tr.OnProxyConnectResponse = func(_ context.Context, p *url.URL, _ *http.Request, res *http.Response) error {
 			if res.StatusCode != http.StatusOK {
-				return &ProxyError{Proxy: p.Host, Scheme: p.Scheme, Status: res.StatusCode}
+				return &ProxyError{Proxy: p.Host, Scheme: p.Scheme, Status: res.StatusCode, Offers: signInOffers(res.Header)}
 			}
 			return nil
 		}
@@ -364,6 +365,26 @@ type ProxyError struct {
 	Proxy  string // host:port
 	Scheme string
 	Status int
+	// Offers lists the sign-in methods a 407 named, in lower case.
+	Offers []string
+}
+
+// BrowserSignIn reports a sign-in that this server cannot do and a browser
+// can: NTLM or Kerberos. A proxy that asks for a name and password only is not
+// one: the browser has none to give.
+func (e *ProxyError) BrowserSignIn() bool {
+	return e.Status == http.StatusProxyAuthRequired &&
+		(slices.Contains(e.Offers, "ntlm") || slices.Contains(e.Offers, "negotiate"))
+}
+
+// signInOffers reads the methods from a proxy's 407.
+func signInOffers(h http.Header) (out []string) {
+	for _, v := range h.Values("Proxy-Authenticate") {
+		if method, _, _ := strings.Cut(strings.TrimSpace(v), " "); method != "" {
+			out = append(out, strings.ToLower(method))
+		}
+	}
+	return out
 }
 
 // Server is the proxy in the form of Chromium's proxy-server setting.

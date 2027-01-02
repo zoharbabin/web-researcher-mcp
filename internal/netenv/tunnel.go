@@ -177,7 +177,7 @@ func dialThrough(ctx context.Context, s *state, via *url.URL, addr string) (net.
 	_ = res.Body.Close()
 	if res.StatusCode != http.StatusOK {
 		_ = conn.Close()
-		return nil, &ProxyError{Proxy: via.Host, Scheme: via.Scheme, Status: res.StatusCode}
+		return nil, &ProxyError{Proxy: via.Host, Scheme: via.Scheme, Status: res.StatusCode, Offers: signInOffers(res.Header)}
 	}
 	if !stop() {
 		return nil, ctx.Err()

@@ -196,6 +196,12 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 			depth = "standard"
 		}
 
+		// A name is looked up at outside services. The name of an internal
+		// site (ALLOW_PRIVATE_HOSTS) stays inside, so it has to come as a URL.
+		if named := canonicalDomain(input.CompanyName); input.URL == "" && named != "" && scraper.ListedURL("https://"+named) {
+			return toolError("company_name is an internal site (ALLOW_PRIVATE_HOSTS). Pass its address in url to research it."), nil, nil
+		}
+
 		// Resolve canonical domain.
 		domain, companyName, err := resolveBrandDomain(ctx, deps, input.URL, input.CompanyName)
 		if err != nil {

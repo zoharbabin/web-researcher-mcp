@@ -197,13 +197,16 @@ func TestEgressProxyRefusesPrivateTunnels(t *testing.T) {
 // A proxy sign-in the server cannot do is left to the browser, for the site
 // that met it and until the network settings change.
 func TestUnanswerableProxySignInGoesNative(t *testing.T) {
+	var mu sync.Mutex
+	offer := "Negotiate"
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Proxy-Authenticate", "Negotiate")
+		mu.Lock()
+		w.Header().Set("Proxy-Authenticate", offer)
+		mu.Unlock()
 		w.WriteHeader(http.StatusProxyAuthRequired)
 	}))
 	defer upstream.Close()
 	proxyURL := upstream.URL
-	var mu sync.Mutex
 	now := time.Now()
 	useNetwork(t, netenv.Options{
 		Getenv: func(k string) string {
@@ -217,7 +220,7 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 		Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
 	})
 	e := &egressProxy{password: "x", transport: newSSRFSafeTransport(false, &http.Transport{})}
-	for _, method := range []string{http.MethodConnect, http.MethodGet} {
+	ask := func(method string) *httptest.ResponseRecorder {
 		signIns = &signInSites{}
 		req := httptest.NewRequestWithContext(context.Background(), method, "http://site.test/", nil)
 		if method == http.MethodConnect {
@@ -227,6 +230,24 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
 		rec := httptest.NewRecorder()
 		e.ServeHTTP(rec, req)
+		return rec
+	}
+	// A proxy that asks for a name and password is not one the browser can
+	// sign in to: it has none to give. The site stays on the filtering proxy.
+	mu.Lock()
+	offer = `Basic realm="corp"`
+	mu.Unlock()
+	for _, method := range []string{http.MethodConnect, http.MethodGet} {
+		rec := ask(method)
+		if n := len(signIns.proxy); rec.Code != http.StatusBadGateway || n != 0 {
+			t.Errorf("%s, name and password: status %d, %d sites left to the browser", method, rec.Code, n)
+		}
+	}
+	mu.Lock()
+	offer = "NTLM"
+	mu.Unlock()
+	for _, method := range []string{http.MethodConnect, http.MethodGet} {
+		rec := ask(method)
 		// The sign-in is recorded for the address that met it, and no other.
 		addr, other := "site.test:80", "site.test:443"
 		if method == http.MethodConnect {
@@ -419,7 +440,7 @@ func TestSignInRouteFollowsTheProxyRules(t *testing.T) {
 
 	// A browser moves an http address of an https-only site to port 443 by
 	// itself, so that is where the sign-in was asked for.
-	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: strings.TrimPrefix(upstream.URL, "http://"), Status: http.StatusProxyAuthRequired})
+	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: strings.TrimPrefix(upstream.URL, "http://"), Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
 	if got := signInProxy("http://secure.test/"); got != upstream.URL {
 		t.Errorf("http://secure.test/ got %q, want the sign-in route opened for its port 443", got)
 	}
@@ -441,7 +462,7 @@ func TestSignInAfterAnUpgradeUsesTheHTTPSRoute(t *testing.T) {
 	}})
 	signIns = &signInSites{}
 	t.Cleanup(func() { signIns = &signInSites{} })
-	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: "127.0.0.1:9", Status: http.StatusProxyAuthRequired})
+	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: "127.0.0.1:9", Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
 
 	for asked, want := range map[string]struct{ proxy, open string }{
 		"http://secure.test/docs?q=1":  {proxy, "https://secure.test/docs?q=1"},
