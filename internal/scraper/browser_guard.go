@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-rod/rod"
+	"github.com/go-rod/rod/lib/proto"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
 )
@@ -20,6 +21,18 @@ import (
 const noServiceWorkers = `if (window.ServiceWorkerContainer) {
 	ServiceWorkerContainer.prototype.register = () => Promise.reject(new Error('service workers are disabled'));
 }`
+
+// passServiceWorkers makes the loads of a page or frame pass by a service
+// worker that is already registered, so it is not started for them. It is for
+// the route where the browser signs in to the machine's proxy by itself: a
+// worker there makes requests that are not paused with its page's, and one a
+// saved profile holds starts before it can be held.
+func passServiceWorkers(s proto.Client) error {
+	if err := (proto.NetworkEnable{}).Call(s); err != nil {
+		return err
+	}
+	return proto.NetworkSetBypassServiceWorker{Bypass: true}.Call(s)
+}
 
 // noPeerConnections takes WebRTC away from a document. Where the browser
 // signs in to the machine's proxy by itself, a TURN server a page names would
@@ -53,6 +66,9 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 	}
 	if route.via == nil {
 		if _, err := page.EvalOnNewDocument(noPeerConnections); err != nil {
+			return nil, fmt.Errorf("failed to guard requests: %w", err)
+		}
+		if err := passServiceWorkers(page); err != nil {
 			return nil, fmt.Errorf("failed to guard requests: %w", err)
 		}
 	}

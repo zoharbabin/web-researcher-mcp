@@ -134,7 +134,10 @@ func guardChildTargets(page *rod.Page, unfiltered bool, allow func(u *url.URL, d
 						err = (proto.FetchEnable{Patterns: pausePatterns(unfiltered)}).Call(started)
 						if err == nil && isFrame && unfiltered {
 							if err = (proto.PageEnable{}).Call(started); err == nil {
-								_, err = (proto.PageAddScriptToEvaluateOnNewDocument{Source: noPeerConnections, RunImmediately: true}).Call(started)
+								_, err = (proto.PageAddScriptToEvaluateOnNewDocument{Source: noPeerConnections + "\n" + noServiceWorkers, RunImmediately: true}).Call(started)
+							}
+							if err == nil {
+								err = passServiceWorkers(started)
 							}
 						}
 						if err == nil {

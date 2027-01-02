@@ -215,7 +215,7 @@ Behavior to know:
 
 Not supported:
 
-- NTLM and Kerberos proxy sign-in, except where the browser can do it on its own: for a site where the proxy asks for such a sign-in, the browser tier signs in to the proxy by itself. Such a page gets no WebSockets and no WebRTC. Basic sign-in works for every request the server makes, browser tier included: `HTTPS_PROXY=http://user:password@host:port`. In the visible `site_login` window, Chrome asks you for the proxy password itself.
+- NTLM and Kerberos proxy sign-in, except where the browser can do it on its own: for a site where the proxy asks for such a sign-in, the browser tier signs in to the proxy by itself. Such a page gets no WebSockets, no WebRTC and no service workers. Basic sign-in works for every request the server makes, browser tier included: `HTTPS_PROXY=http://user:password@host:port`. In the visible `site_login` window, Chrome asks you for the proxy password itself.
 - WPAD auto-discovery. Set the PAC URL or proxy instead.
 - On Windows, a SOCKS-only proxy (`socks=`) and machine-wide proxy policy. Only the signed-in user's settings are read. Set `ALL_PROXY` or `HTTPS_PROXY` instead.
 - The browser tier uses the OS certificate store only. A certificate known only from a file does not reach it.

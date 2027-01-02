@@ -167,7 +167,12 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 		return via != nil || host == "" || onSignInRoute(upstream, u)
 	}
 	if via == nil {
-		if _, err := page.EvalOnNewDocument(noPeerConnections); err != nil {
+		// No WebRTC and no service workers, new or already in the profile:
+		// neither is paused for a check.
+		if _, err := page.EvalOnNewDocument(noPeerConnections + "\n" + noServiceWorkers); err != nil {
+			return nil, browserError(rawURL, err, "could not guard navigation")
+		}
+		if err := passServiceWorkers(page); err != nil {
 			return nil, browserError(rawURL, err, "could not guard navigation")
 		}
 	}
