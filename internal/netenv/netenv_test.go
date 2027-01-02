@@ -1423,3 +1423,63 @@ func TestPACComesBeforeAFixedSystemProxy(t *testing.T) {
 		t.Errorf("routes = %v, want DIRECT as the script says", got)
 	}
 }
+
+// A settings read that failed says nothing about the settings: the proxy in
+// force stays. A read that worked and found none is followed.
+func TestFailedSettingsReadKeepsTheProxy(t *testing.T) {
+	t.Parallel()
+	box := newMachine()
+	box.system.HTTPS, _ = url.Parse("http://corp:8080")
+	m := box.manager()
+	before, gen := m.Status().Proxy, m.Generation()
+	if before == "none" {
+		t.Fatal("no proxy to begin with")
+	}
+	for _, step := range []struct {
+		system SystemProxy
+		kept   bool
+	}{{SystemProxy{unread: true}, true}, {SystemProxy{}, false}} {
+		box.mu.Lock()
+		box.system = step.system
+		box.mu.Unlock()
+		box.advance(checkEvery + time.Second)
+		if got := m.Status().Proxy; (got == before) != step.kept {
+			t.Errorf("unread=%v: proxy %q, was %q", step.system.unread, got, before)
+		}
+		if changed := m.Generation() != gen; changed == step.kept {
+			t.Errorf("unread=%v: settings changed = %v", step.system.unread, changed)
+		}
+	}
+}
+
+// The log says why a PAC script could not be loaded in fixed words, so it
+// repeats nothing from the script or from an address the server named.
+func TestPACLoadFailureIsNamedInFixedWords(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/moved":
+			http.Redirect(w, r, "/gone?token=s3cret", http.StatusFound)
+		case "/broken":
+			_, _ = io.WriteString(w, `function FindProxyForURL( { return "s3cret" }`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	missing := "file://" + filepath.ToSlash(filepath.Join(t.TempDir(), "none.pac"))
+	for address, want := range map[string]string{
+		srv.URL + "/moved":  "HTTP 404",
+		srv.URL + "/broken": "the script does not run",
+		missing:             "the file was not found",
+		"gopher://pac":      "could not be loaded",
+	} {
+		_, err := loadPAC(context.Background(), address, nil)
+		if err == nil {
+			t.Fatalf("%s loaded", address)
+		}
+		if got := pacLoadFailure(err); got != want {
+			t.Errorf("%s: %q, want %q", address, got, want)
+		}
+	}
+}

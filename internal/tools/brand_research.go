@@ -244,8 +244,9 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 		// tier existed when no key is configured. Runs concurrently with Tier 2,
 		// exactly like the original design, but every result write in
 		// fetchBrandFetch/fetchBrandFetchContext is now mutex-guarded so the two
-		// goroutines can never race on the same struct fields.
-		if deps.BrandFetchAPIKey != "" {
+		// goroutines can never race on the same struct fields. A listed internal
+		// site is not looked up there: its name stays inside.
+		if deps.BrandFetchAPIKey != "" && !listed {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()

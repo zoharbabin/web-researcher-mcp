@@ -332,6 +332,7 @@ Notes:
 - **Never logged.** The credential and header values never appear in logs, errors, or audit records — messages name only the variable or the header name.
 - **Fail-closed & validated.** A malformed value — Basic auth without a `user:password` shape, a header missing its `:`, an invalid header name, or a newline/control character in a value — is rejected at startup and never sent on the wire. In HTTP mode (`PORT` set) the server refuses to start; in STDIO mode it logs the error and drops the bad value (matching the existing zero-config startup behavior). Either way the malformed credential is never used.
 - **No commas or newlines inside a header value** — commas delimit the pairs, and newlines are rejected to prevent header injection.
+- **Instance only.** A redirect from the instance to another scheme, host or port goes without the headers and the credential.
 - **Precedence.** A custom `Authorization` header in `SEARXNG_HEADERS` overrides `SEARXNG_BASIC_AUTH` (last writer wins), which lets a bearer-token proxy take priority.
 - Auth applies whenever `SEARXNG_URL` is set — including when SearXNG is only a `SEARCH_ROUTING` or fallback target, not just when `SEARCH_PROVIDER=searxng`.
 - Never commit real credentials; set these as deployment secrets.

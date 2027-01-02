@@ -336,3 +336,32 @@ func TestBrandLookupNeedsTheCallersOwnAddressListed(t *testing.T) {
 		t.Error("a public site counts as listed")
 	}
 }
+
+// A listed site is not looked up at BrandFetch: its name stays inside.
+func TestListedBrandSiteIsNotSentToBrandFetch(t *testing.T) {
+	var asked atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		asked.Add(1)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer api.Close()
+	defer swapBrandFetchAPIBaseURL(api.URL, api.Client())()
+	if err := scraper.SetPrivateHosts([]string{"wiki.corp.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scraper.SetPrivateHosts(nil) })
+	deps := setupTestDeps()
+	deps.BrandFetchAPIKey = "test-key"
+	deps.Scraper = scraper.NewPipeline(scraper.PipelineConfig{ChromePath: scraper.ChromeDisabled})
+	deps.Search = &mockProviderWithURL{url: "https://example.com/"}
+	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 4})
+
+	callTool(t, deps, "brand_research", map[string]any{"url": "https://wiki.corp.invalid"})
+	if n := asked.Load(); n != 0 {
+		t.Errorf("BrandFetch got %d requests about a listed site", n)
+	}
+	callTool(t, deps, "brand_research", map[string]any{"url": "https://acme.invalid"})
+	if asked.Load() == 0 {
+		t.Error("BrandFetch was not asked about a public site")
+	}
+}

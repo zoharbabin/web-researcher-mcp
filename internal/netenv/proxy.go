@@ -72,6 +72,9 @@ type SystemProxy struct {
 	Exceptions    []string
 	ExcludeSimple bool // hosts without a dot go direct
 	PACURL        string
+	// unread marks a reading that failed. It says nothing about the settings,
+	// so the last reading stays in force.
+	unread bool
 }
 
 func (p SystemProxy) print() string {

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"unicode/utf8"
 
@@ -3607,5 +3608,38 @@ func TestListedSearchHostDoesNotVouchForARedirect(t *testing.T) {
 		if res, err := provider(instance.URL).Web(context.Background(), WebSearchParams{Query: "moved"}); err != nil || len(res) != 1 {
 			t.Errorf("%s on an unlisted host: %d results, %v", name, len(res), err)
 		}
+	}
+}
+
+// The headers in SEARXNG_HEADERS and the credential in SEARXNG_BASIC_AUTH are
+// for the instance. A redirect to another origin, here another port on the
+// same host, goes without them.
+func TestSearXNGHeadersStayOnTheirOrigin(t *testing.T) {
+	t.Parallel()
+	const answer = `{"results":[{"title":"Plan","url":"https://example.com/plan","content":"text"}]}`
+	var atInstance, elsewhereGot atomic.Value
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhereGot.Store(r.Header.Get("X-Instance-Key") + r.Header.Get("Authorization"))
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer elsewhere.Close()
+	instance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _, signedIn := r.BasicAuth()
+		atInstance.Store(r.Header.Get("X-Instance-Key") + fmt.Sprint(signedIn))
+		http.Redirect(w, r, elsewhere.URL+r.URL.RequestURI(), http.StatusFound)
+	}))
+	defer instance.Close()
+
+	p := NewSearXNGProvider(instance.URL, "user:pass", map[string]string{"X-Instance-Key": "only-for-the-instance"},
+		Deps{HTTPClient: scraper.NewSSRFSafeClient(true), Breaker: circuit.New(circuit.Config{})})
+	if res, err := p.Web(context.Background(), WebSearchParams{Query: "moved"}); err != nil || len(res) != 1 {
+		t.Fatalf("the redirected search: %d results, %v", len(res), err)
+	}
+	if got, _ := atInstance.Load().(string); got != "only-for-the-instance"+"true" {
+		t.Errorf("the instance got %q", got)
+	}
+	if got, _ := elsewhereGot.Load().(string); got != "" {
+		t.Errorf("the other origin got what was meant for the instance: %q", got)
 	}
 }

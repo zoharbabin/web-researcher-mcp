@@ -225,7 +225,12 @@ func (m *Manager) fresh(maxAge time.Duration) bool {
 func (m *Manager) read(ctx context.Context, prev *state, pacAt time.Time, pacAge time.Duration) (*state, time.Time) {
 	s := &state{env: readEnvProxy(m.opts.Getenv)}
 	if m.opts.System != nil {
-		s.system = m.opts.System(ctx)
+		if s.system = m.opts.System(ctx); s.system.unread {
+			s.system = SystemProxy{}
+			if prev != nil {
+				s.system = prev.system
+			}
+		}
 	}
 	s.roots, s.caInfo, s.caPrint = m.loadRoots(prev)
 	caPrint := s.caPrint
@@ -247,7 +252,7 @@ func (m *Manager) read(ctx context.Context, prev *state, pacAt time.Time, pacAge
 			case same:
 				s.pac = prev.pac
 			default:
-				slog.Warn("proxy auto-config unavailable, connecting directly", "err", err)
+				slog.Warn("proxy auto-config unavailable, connecting directly", "reason", pacLoadFailure(err))
 			}
 			pacAt = now
 		}

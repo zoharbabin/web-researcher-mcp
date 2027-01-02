@@ -230,7 +230,7 @@ func loadPAC(ctx context.Context, rawURL string, roots *x509.CertPool) (*pacScri
 		}
 		if resp.StatusCode != http.StatusOK {
 			_ = resp.Body.Close()
-			return nil, fmt.Errorf("pac: HTTP %d", resp.StatusCode)
+			return nil, pacStatus(resp.StatusCode)
 		}
 		body = resp.Body
 	default:
@@ -248,7 +248,44 @@ func loadPAC(ctx context.Context, rawURL string, roots *x509.CertPool) (*pacScri
 		}
 		src = []byte(string(runes))
 	}
-	return compilePAC(string(src))
+	script, err := compilePAC(string(src))
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errPACScript, err)
+	}
+	return script, nil
+}
+
+// errPACScript marks a script that was read and does not run.
+var errPACScript = errors.New("pac: the script does not run")
+
+// pacStatus is the HTTP status of a server that did not hand the script over.
+type pacStatus int
+
+func (s pacStatus) Error() string { return fmt.Sprintf("pac: HTTP %d", int(s)) }
+
+// pacLoadFailure names why the script could not be loaded, in fixed words. The
+// error itself can repeat part of the script, or an address the server
+// redirected to.
+func pacLoadFailure(err error) string {
+	var status pacStatus
+	var cert *tls.CertificateVerificationError
+	var dns *net.DNSError
+	var timeout interface{ Timeout() bool }
+	switch {
+	case errors.Is(err, errPACScript):
+		return "the script does not run"
+	case errors.As(err, &status):
+		return fmt.Sprintf("HTTP %d", int(status))
+	case errors.As(err, &cert):
+		return "the server's certificate is not trusted"
+	case errors.As(err, &dns) && dns.IsNotFound:
+		return "the server's name was not found"
+	case errors.Is(err, os.ErrNotExist):
+		return "the file was not found"
+	case errors.As(err, &timeout) && timeout.Timeout():
+		return "timed out"
+	}
+	return "could not be loaded"
 }
 
 // filePath is the local path a file: URL names.

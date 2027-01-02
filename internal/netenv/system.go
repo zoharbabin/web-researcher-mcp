@@ -18,7 +18,7 @@ func systemProxy(ctx context.Context) SystemProxy {
 	case "darwin":
 		out, err := exec.CommandContext(ctx, "/usr/sbin/scutil", "--proxy").Output()
 		if err != nil {
-			return SystemProxy{}
+			return SystemProxy{unread: true}
 		}
 		return parseScutil(string(out))
 	case "windows":
@@ -26,7 +26,7 @@ func systemProxy(ctx context.Context) SystemProxy {
 		out, err := exec.CommandContext(ctx, reg, "query", // #nosec G204 G702 -- fixed system binary and key; SystemRoot is set by Windows
 			`HKCU\Software\Microsoft\Windows\CurrentVersion\Internet Settings`).Output()
 		if err != nil {
-			return SystemProxy{}
+			return SystemProxy{unread: true}
 		}
 		return parseWindowsRegistry(string(out))
 	}
