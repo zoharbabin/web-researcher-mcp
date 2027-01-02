@@ -195,6 +195,33 @@ When OAuth is enabled (`OAUTH_ISSUER_URL` set), the client must present a valid 
 
 ---
 
+## Corporate Networks
+
+Nothing to configure. The server reads the machine's settings and re-reads them when they change: it checks every 30 seconds, and right after a failed connection. A new PAC script at the same URL is picked up within 5 minutes, or within 30 seconds once a request fails. No restart is needed, except for Redis, which reads the certificates once at startup.
+
+| Setting | Where it is read from |
+|---|---|
+| Trusted certificates | The OS store, plus any file named by `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `AWS_CA_BUNDLE` or `GIT_SSL_CAINFO`, and the files in `SSL_CERT_DIR`. Files add to the OS store, they never replace it. On Linux the system bundle is read again too, so a CA that IT adds or removes takes effect without a restart. |
+| Proxy | `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`. When none of them is set, the macOS or Windows proxy settings. A PAC file, when one is set, decides before a fixed proxy, as in the OS itself. On Linux, only the variables. `NO_PROXY` is honored in every case. |
+
+Behavior to know:
+
+- A proxy that cannot be connected to is skipped for a minute and the server goes direct. Where direct connections do not work at all, the proxy is tried again at once. A proxy that answers with a refusal is obeyed.
+- Private IPs, single-label names and internal suffixes (`.localhost`, `.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`) never go through a proxy. Put other internal names in `NO_PROXY`, so they connect directly.
+- A PAC script's own order is followed. A proxy it names after `DIRECT` is used when the direct connection cannot be made. Its date and time rules (`weekdayRange`, `dateRange`, `timeRange`) work, and an answer is kept for 30 seconds.
+- When a PAC script fails on a URL, the last proxy it named is used. If it never named one, the server goes direct.
+- When the PAC file cannot be fetched, the old copy is kept while the machine stays on the same network. On a new network the server goes direct.
+- Tunnel clients that answer DNS with `198.18.0.0/15` placeholder addresses are detected and allowed.
+
+Not supported:
+
+- NTLM and Kerberos proxy sign-in, except where the browser can do it on its own: for a site where the proxy asks for such a sign-in, the browser tier signs in to the proxy by itself. Such a page gets no WebSockets, no WebRTC and no service workers. Basic sign-in works for every request the server makes, browser tier included: `HTTPS_PROXY=http://user:password@host:port`. In the visible `site_login` window, Chrome asks you for the proxy password itself.
+- WPAD auto-discovery. Set the PAC URL or proxy instead.
+- On Windows, a SOCKS-only proxy (`socks=`) and machine-wide proxy policy. Only the signed-in user's settings are read. Set `ALL_PROXY` or `HTTPS_PROXY` instead.
+- The browser tier uses the OS certificate store only. A certificate known only from a file does not reach it.
+
+The `network` section of the `diagnostics://health` resource (stdio only) shows the proxy and certificate files in use.
+
 ## Docker
 
 The project includes two Dockerfiles in the repo root:
@@ -375,8 +402,8 @@ Note: Google keys are validated as required only when you explicitly select `SEA
 | `SEARXNG_URL` | SearXNG instance URL | — |
 | `SEARCH_THIN_THRESHOLD` | Result count at or below which a routed search is retried once with stop words stripped | `1` |
 | `SEARXNG_BASIC_AUTH` | HTTP Basic credential `user:password` for a SearXNG behind Basic auth (malformed value fails startup; never logged) | — |
-| `SEARXNG_HEADERS` | Static request headers for SearXNG as comma-separated `Name: Value` pairs (no commas/newlines in a value; a custom `Authorization` overrides `SEARXNG_BASIC_AUTH`) | — |
-| `DEGOOG_URL` | Base URL of a self-hosted [degoog](https://github.com/degoog-org/degoog) instance, for example `http://localhost:4444` (no `/api` or `/search` path; a reverse-proxy base path is fine). Required when `SEARCH_PROVIDER=degoog`. Validated whenever set: absolute http(s), no credentials, query or fragment. A private or localhost address needs `ALLOW_PRIVATE_IPS=true` (see `ALLOW_PRIVATE_IPS` under [Scraping](#scraping)) | — |
+| `SEARXNG_HEADERS` | Static request headers for SearXNG as comma-separated `Name: Value` pairs (no commas/newlines in a value; a custom `Authorization` overrides `SEARXNG_BASIC_AUTH`). Sent to the instance only: a redirect to another scheme, host or port goes without them | — |
+| `DEGOOG_URL` | Base URL of a self-hosted [degoog](https://github.com/degoog-org/degoog) instance, for example `http://localhost:4444` (no `/api` or `/search` path; a reverse-proxy base path is fine). Required when `SEARCH_PROVIDER=degoog`. Validated whenever set: absolute http(s), no credentials, query or fragment. A private or localhost address needs its host listed in `ALLOW_PRIVATE_HOSTS` (see [Scraping](#scraping)) | — |
 | `DEGOOG_API_KEY` | degoog search API key, only when the instance turns on "Protect search routes". Sent as a Bearer token; never logged | — |
 | `CUSTOM_LENSES_PATH` | Directory of custom lens JSON files, loaded after (and able to override) the bundled lenses; schema-validated at startup. See `lenses/README.md` | — |
 
@@ -437,7 +464,7 @@ Each structured-domain provider gets an independent circuit breaker and uses the
 |----------|-------------|---------|
 | `OPENROUTER_API_KEY` | Covers many models with one key. Takes priority over direct provider keys | — |
 | `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `GOOGLE_AI_API_KEY` | Direct provider keys | — |
-| `OLLAMA_BASE_URL`, `LM_STUDIO_BASE_URL` | Local model servers. Need `ALLOW_PRIVATE_IPS=true` unless the host is public | — |
+| `OLLAMA_BASE_URL`, `LM_STUDIO_BASE_URL` | Local model servers. Need their host listed in `ALLOW_PRIVATE_HOSTS` unless it is public | — |
 | `RESEARCH_PANEL_DEFAULT_MODELS` | Comma-separated `<provider>/<model-id>` list that replaces the auto-detected panel | — |
 | `RESEARCH_PANEL_MAX_MODELS` | Cap on default panel size | `3` |
 | `RESEARCH_PANEL_PRICE_TABLE_PATH` | JSON price table for cost estimates | — |
@@ -579,8 +606,9 @@ DAILY_QUOTA_PER_TENANT=10000
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `ALLOW_PRIVATE_IPS` | Disable SSRF protection: lets `scrape_page`, the other fetch tools and self-hosted providers (SearXNG, degoog) reach private and localhost addresses. In a shared HTTP deployment that means any caller can make the server fetch from your private network. `*.svc.cluster.local` hosts stay blocked even when `true`; in Kubernetes, use the short service name (`http://degoog:4444`). A provider error `ssrf: request blocked` (degoog: `SSRF protection blocked the DEGOOG_URL host`) means this setting blocked the host | `false` |
-| `ALLOWED_DOMAINS` | Domain whitelist (comma-separated) | — (all allowed) |
+| `ALLOW_PRIVATE_HOSTS` | Internal sites to read, comma-separated: host names, IPs or `*.domain`. Only these may be on a private network, and only for a URL the caller gives that is itself on the list: a public page cannot redirect or script its way there, and a link in a search result or paper record does not open one. A listed page that redirects to a public site, or shows one in a frame, does not open the list to it. To search an internal site, run the search engine (SearXNG, degoog) on a listed host. Cloud metadata stays blocked. Applies to fetch tools, the browser tier, `site_login` and self-hosted providers. Listed hosts are never sent to Jina, Exa, BrandFetch or the Internet Archive. In a shared HTTP deployment every caller can read them. Prefer this to `ALLOW_PRIVATE_IPS` | — |
+| `ALLOW_PRIVATE_IPS` | Disable SSRF protection: lets `scrape_page`, the other fetch tools and self-hosted providers (SearXNG, degoog) reach private and localhost addresses. In a shared HTTP deployment that means any caller can make the server fetch from your private network. `*.svc.cluster.local` hosts stay blocked even when `true`; in Kubernetes, use the short service name (`http://degoog:4444`). A provider error `ssrf: request blocked` (degoog: `SSRF protection blocked the DEGOOG_URL host`) means the host is private and not listed in `ALLOW_PRIVATE_HOSTS` | `false` |
+| `ALLOWED_DOMAINS` | Sites page scrapes may read, subdomains included (comma-separated). Turns off the Jina and Exa tiers | — (all allowed) |
 | `CHROME_NO_SANDBOX` | `true` runs every browser (page scraping, `site_login`, profile scrapes) without Chrome's sandbox. Only for containers that cannot run it. The bundled images set it. On Linux the server also runs without it, and logs a warning, where the sandbox cannot start (including root). On macOS and Windows the sandbox is never dropped on its own | `false` |
 | `CHROME_PATH` | Custom Chrome/Chromium binary path; set to `"disabled"` to turn the browser tier off entirely (no autodetect, no download). When unset, every browser step uses the installed Chrome, Chromium or Edge | auto-detect |
 | `CHROME_AUTO_DOWNLOAD` | With no Chrome, Chromium or Edge installed, download Google's Chrome for Testing into the user cache folder (`web-researcher-mcp/browser`) and look for a newer one daily while it is used. Ignored when `CHROME_PATH` is set (the bundled images). Not available on Alpine or Windows on Arm | `true` |
@@ -991,7 +1019,7 @@ Read-only Resources beside `stats://*`, for operators to read on demand:
 | URI | Returns |
 |-----|---------|
 | `diagnostics://errors/recent` | The most recent tool errors (bounded ring, newest-first): tool, error kind, provider, redacted cause. Memory-only and bounded — no unbounded accumulation, no disk. Scoped to the caller's tenant when authenticated. Causes pass through `audit.MaskSecrets`, so no secrets, user queries, or full URLs appear |
-| `diagnostics://health` | Live provider health: an overall status (`healthy` / `degraded` / `unhealthy`) plus each routed provider's circuit-breaker state. Complements `stats://providers` (which lists *configured* providers) with *current* availability. Empty/`healthy` when multi-provider routing is not enabled (no breaker ladder to observe) |
+| `diagnostics://health` | Live provider health: an overall status (`healthy` / `degraded` / `unhealthy`) plus each routed provider's circuit-breaker state. Complements `stats://providers` (which lists *configured* providers) with *current* availability. The provider list is empty and the status `healthy` when multi-provider routing is not enabled (no breaker ladder to observe). Over STDIO it also has a `network` section: the proxy and extra certificate files in use |
 | `diagnostics://panel/spend` | `research_panel`'s per-tenant daily cost tracking (#303): today's spend, the configured `RESEARCH_PANEL_MAX_DAILY_COST_USD` cap, and remaining budget. `"configured": false` when no price table or cap is set |
 
 ### Operator dashboard (HTTP mode)
@@ -1051,7 +1079,7 @@ To force immediate re-encryption rather than waiting for natural reads, flush th
 | `stats://providers` | Every provider currently configured and available, with its capability type (web, patent, academic, filing, legal, econ, clinical, awesome, local, answer, structured) |
 | `lenses://catalog` | All registered lenses with their names, domains, and descriptions |
 | `diagnostics://errors/recent` | Bounded ring of recent errors for operator diagnostics |
-| `diagnostics://health` | Live provider health: overall status (`healthy`/`degraded`/`unhealthy`) plus each routed provider's circuit-breaker state. Always `healthy` and empty without multi-provider routing |
+| `diagnostics://health` | Live provider health: overall status (`healthy`/`degraded`/`unhealthy`) plus each routed provider's circuit-breaker state. Always `healthy` with no providers listed without multi-provider routing. Over STDIO it also shows the network settings in use |
 | `diagnostics://panel/spend` | `research_panel` per-tenant daily spend, cap, and remaining budget (#303) |
 | `research://artifact/{id}` | Large-payload resource store for tool results that exceed inline size limits |
 

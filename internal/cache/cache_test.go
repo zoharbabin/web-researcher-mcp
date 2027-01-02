@@ -734,6 +734,30 @@ func TestDiskCache_AADBindsKey(t *testing.T) {
 	}
 }
 
+// TestDiskCache_KeysWithTheSameStartKeepTheirOwnFiles: with no encryption key
+// the file name is all that tells two entries apart, so it has to cover the
+// whole key. A tenant prefix or a policy suffix is part of that key.
+func TestDiskCache_KeysWithTheSameStartKeepTheirOwnFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	ctx := context.Background()
+	const start = "scrape:0123456789abcdef0123456789abcdef"
+
+	dc := NewDiskCache(DiskConfig{Dir: dir})
+	dc.Set(ctx, start+"|one", []byte("first"), time.Hour)
+	if err := dc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	again := NewDiskCache(DiskConfig{Dir: dir})
+	if got, ok := again.Get(ctx, start+"|one"); !ok || string(got) != "first" {
+		t.Fatalf("the stored key: %q ok=%v", got, ok)
+	}
+	if got, ok := again.Get(ctx, start+"|two"); ok {
+		t.Fatalf("another key with the same start read %q", got)
+	}
+}
+
 // TestDiskCache_PrevKeyFallbackAndLazyReEncrypt verifies zero-downtime rotation
 // (M1): a blob written under the old key is readable via prev-key fallback and
 // re-encrypted under the current key so a new-key-only instance can read it.

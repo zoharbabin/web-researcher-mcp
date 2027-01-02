@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -82,6 +83,9 @@ func isDNSNotFound(cause error) bool {
 // non-retryable) rather than the generic ErrNetwork bucket the tool layer
 // unconditionally marks retryable (issue #674).
 func networkError(url, tier string, cause error) *ScrapeError {
+	if errors.Is(cause, errDomainNotAllowed) {
+		return offListError(url, tier)
+	}
 	if isDNSNotFound(cause) {
 		return newScrapeError(ErrNotFound, url, tier, cause, fmt.Sprintf("DNS lookup failed: %v", cause))
 	}

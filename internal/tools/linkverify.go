@@ -61,14 +61,21 @@ func annotateSourcesWithLiveness(ctx context.Context, deps Dependencies, sources
 	if deps.LinkVerifier == nil || len(sources) == 0 {
 		return
 	}
-	urls := make([]string, len(sources))
+	// A session also holds URLs that search engines returned, so its sources on
+	// a listed internal host are left unchecked.
+	var urls []string
+	var at []int
 	for i := range sources {
-		urls[i] = sources[i].URL
+		if scraper.ListedURL(sources[i].URL) {
+			continue
+		}
+		urls = append(urls, sources[i].URL)
+		at = append(at, i)
 	}
-	statuses := deps.LinkVerifier.VerifyAll(ctx, urls)
+	statuses := deps.LinkVerifier.VerifyAll(scraper.FoundElsewhere(ctx), urls)
 	now := time.Now().UTC().Format(time.RFC3339)
 	for i := range statuses {
-		s := &sources[i]
+		s := &sources[at[i]]
 		st := statuses[i]
 		s.HTTPStatus = st.HTTPStatus
 		live := st.Live

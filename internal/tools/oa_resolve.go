@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
 
@@ -86,7 +87,8 @@ func firstLiveOACandidate(ctx context.Context, deps Dependencies, candidates []s
 	if len(checked) > maxOALivenessChecks {
 		checked = checked[:maxOALivenessChecks]
 	}
-	statuses := verifyLinkStatuses(ctx, deps, checked)
+	// The candidates come from a paper index, not from the caller.
+	statuses := verifyLinkStatuses(scraper.FoundElsewhere(ctx), deps, checked)
 	for i, st := range statuses {
 		if st.Live {
 			return checked[i]

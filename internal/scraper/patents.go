@@ -95,7 +95,7 @@ func (p *Pipeline) ScrapePatentDetail(ctx context.Context, patentNumber string) 
 
 	patentURL := "https://patents.google.com/patent/" + patentNumber + "/en"
 
-	client := newStealthClient(p.config.AllowPrivateIPs)
+	client := p.holdRedirects(newStealthClient(p.config.AllowPrivateIPs))
 	req, err := http.NewRequestWithContext(ctx, "GET", patentURL, nil)
 	if err != nil {
 		return nil, err

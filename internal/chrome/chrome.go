@@ -16,6 +16,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
@@ -49,6 +51,12 @@ func (e Engine) Apply(l *launcher.Launcher, headless bool) *launcher.Launcher {
 	l = Sandbox(l, e.NoSandbox)
 	if headless && e.UserAgent != "" {
 		l = l.Set("user-agent", e.UserAgent).Set("window-size", "1920,1080")
+	}
+	if server, bypass := netenv.Default().BrowserProxy(); server != "" {
+		l = l.Set("proxy-server", server)
+		if bypass != "" {
+			l = l.Set("proxy-bypass-list", bypass)
+		}
 	}
 	return l
 }

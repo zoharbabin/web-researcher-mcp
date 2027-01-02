@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
@@ -454,6 +456,12 @@ func upstreamErrorResponse(toolName string, err error) *mcp.CallToolResult {
 	// request URL or an API response (e.g. ?key=AIza...). Mask before the text
 	// reaches an LLM-facing result or any downstream audit log.
 	detail := audit.MaskSecrets(err.Error())
+	if advice := netenv.Explain(err); advice != "" {
+		return structuredError(
+			fmt.Sprintf("%s failed: %s %s", toolName, detail, advice),
+			ToolError{Kind: ErrKindNetwork, SuggestedAction: ActionInformUser, Provider: provider, Detail: detail},
+		)
+	}
 	if isAuthError(err) {
 		return structuredError(
 			fmt.Sprintf("%s: authentication failed. Check API key in .env.example.", toolName),

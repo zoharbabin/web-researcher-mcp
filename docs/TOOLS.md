@@ -381,6 +381,8 @@ Raw responses are keyed like any other scrape: the cache key includes `mode` (so
 1. SSRF VALIDATION
    └─ Resolve DNS, check all IPs against private ranges
    └─ Block: loopback, link-local, RFC1918, metadata endpoints
+   └─ Hosts in ALLOW_PRIVATE_HOSTS may be private (metadata stays blocked)
+   └─ With ALLOWED_DOMAINS set: only listed sites, and the Jina and Exa tiers are skipped
 
 2. CONTENT TYPE DETECTION
    ├─ YouTube URL → YouTube extractor (4-strategy fallback):
@@ -514,8 +516,8 @@ All scrape errors are typed as `ScrapeError{Kind, Message, Cause, URL, Tier}`. T
 
 | ErrorKind | Retryable | Trigger | LLM Message (verbatim shape from `scrape.go`) |
 |-----------|-----------|---------|-----------------------------------------------|
-| `ErrValidation` | no (permanent) | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist denial | "URL rejected for {url}: {detail}. Provide a valid public http(s) URL." |
-| `ErrNetwork` | yes | DNS failure, timeout, connection refused, TLS | "Network error on {url}: {detail}. Check connectivity." |
+| `ErrValidation` | no (permanent) | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist denial (also when a redirect leaves the list) | "URL rejected for {url}: {detail}. Provide a valid public http(s) URL." For a private host that is not listed: "URL rejected for {url}. {host} is on a private network. If it is an internal site you want read, add it to ALLOW_PRIVATE_HOSTS and restart the server." For a listed host reached through a link the caller did not give, it says to pass the URL to `scrape_page` |
+| `ErrNetwork` | yes, except a network-settings fault | DNS failure, timeout, connection refused, TLS. A network-settings fault (untrusted certificate, proxy refusal, proxy sign-in the server cannot do) is not retryable and maps to `inform_user` | "Network error on {url}: {detail}. Check connectivity." A network-settings fault says instead "Network settings blocked {url}. {what to change}" |
 | `ErrBlocked` | no (remote refusal) | HTTP 403, remote bot detection / JS-wall interstitial | "Blocked: {url} uses bot detection. Try an alternative source — its content can't be read directly." When `site_login` is available, the second sentence says instead that signing in may get past the block |
 | `ErrNotFound` | no (dead link) | HTTP 404 / 410, or DNS NXDOMAIN | "Not found: {url} does not exist (404/410, or the domain could not be resolved). Check the URL." |
 | `ErrBrowser` | no | Chrome not found, launch failed, connect failed | "Scrape failed: Chrome unavailable. Set CHROME_PATH or install Chrome. Report at {issueURL}" |
@@ -531,6 +533,8 @@ When all tiers fail, the composite error message lists each tier's outcome (e.g.
 
 ### Purpose
 Combined search + scrape pipeline with quality scoring, deduplication, and source ranking. When you need the text of several results, call `search_and_scrape` instead of `web_search` followed by many `scrape_page` calls.
+
+A result on a host in `ALLOW_PRIVATE_HOSTS` is read only when the search provider is itself on a listed host (a self-hosted SearXNG or degoog). From a public provider it is reported as a failed source. Read it with `scrape_page`.
 
 ### Input Schema
 
@@ -1371,7 +1375,7 @@ Export a completed `sequential_search` session as a shareable deliverable — a 
 - **Markdown report** contains: research-goal heading, a metadata block (session id, started, step/source counts), every step with its reasoning/confidence/rejected-approaches/timestamp (revisions and branches are labeled in the step heading), an Open Questions section (knowledge gaps), a numbered Sources list, and a provenance footer (export time, tenant).
 - Deterministic: same session → byte-identical output aside from the `exportedAt` stamp (idempotency).
 - Sessions are private to their owning `(tenant, user)`; a leaked sessionId is honored only for its owner.
-- **`verify_links=true`**: runs a batched SSRF-safe liveness check on every recorded source URL and attaches a Wayback Machine snapshot URL for any dead link. Best-effort — a URL that can't be checked is left unverified, never an error. Off by default (adds latency proportional to source count).
+- **`verify_links=true`**: runs a batched SSRF-safe liveness check on every recorded source URL and attaches a Wayback Machine snapshot URL for any dead link. Best-effort — a URL that can't be checked is left unverified, never an error. Sources on an `ALLOW_PRIVATE_HOSTS` site are not checked. Off by default (adds latency proportional to source count).
 - **Revision discoverability (#512)**: a step revised by a later one (`isRevision`+`revisesStep`) is annotated with a derived `supersededBy` signal in both formats — the markdown heading gains `(superseded by step N)` alongside the existing `(revises step N)` label on the revising step, and in the `json` document each revised step in `document.steps[]` carries `"supersededBy": N`. Derived at read time from the full step list; the revised step's stored data is never mutated, so this stays additive/audit-trail.
 
 ### Annotations
@@ -1719,7 +1723,7 @@ Precedence when more than one is supplied: `entries` → `bibliography` → `ses
 - **Claim check (optional, #174).** When an entry carries a `claim`, the source page is fetched (the live URL, or its Wayback snapshot when the live link is dead) and measured for topical overlap via transparent term coverage. `claimSupport` reports **coverage, not a stance**: `addressed` (strong overlap — claim-relevant sentences returned in `claimEvidence` for you to judge direction), `partially_addressed` (some overlap — evidence shown but **not** flagged; ambiguous, you judge), `not_addressed` (the source addresses **none** of the claim → the `mischaracterized` flag), or `source_unavailable` (no fetchable source). It never asserts "supports"/"refutes" — the extractor surfaces sentences, not direction — and the flag fires only on zero overlap of a fetched source, so a real-but-tangential source is never falsely accused (under-flagging is the safe direction). The check is **lexical, not semantic** (no model/embedding dependency): coverage is measured as the **peak overlap within a sentence window** (not across the whole page), so a narrow claim whose terms are merely scattered across a long, broad article scores low local coverage rather than a misleading `partially_addressed`. `addressed` additionally requires that if the claim has a distinguishing (proper-noun-like) term — one capitalized mid-claim rather than merely at the start of a sentence, e.g. "Alzheimer's" in a claim otherwise made of generic/topical vocabulary — at least one such term actually appears in that SAME peak coverage window (not merely anywhere else on the page, which would let a stray unrelated mention satisfy the check); otherwise the result is capped at `partially_addressed`, since generic-term overlap alone can clear the ratio even when the one term that would make the claim true (or false) never matched locally (#675). A claim made entirely of generic vocabulary has no such term and is unaffected — pure ratio coverage as above. Borderline partial overlap is still shown as evidence for you to judge, not flagged. Because a source can share a claim's terms while *contradicting* it, a `contrastSignal: true` is added when a claim-relevant sentence carries a negation/refutation cue (e.g. "no significant", "did not", "no evidence", "contradicts") — a neutral "read this sentence yourself" heads-up so an `addressed` result is never mistaken for confirmation. The cue list holds only explicit negation/refutation terms, never bare discourse connectives like "however"/"although"/"whereas" (which contrast two things without opposing the claim and would false-positive on supporting sources). Off unless a claim is given (no added latency otherwise). `claimEvidence` lists each sentence once, with HTML tags and TeX escapes removed. `claimEvidence` and `contrastSignal` are English-keyword heuristics (#390): on non-English source text an empty/false result means the heuristic didn't match, not that the claim is confirmed unaddressed/unopposed — read the source yourself when it isn't English.
 - **Flagging** (deliberately distinguishes *evidence of a problem* from *absence of evidence*): `retracted` = the DOI/record is retracted (an expression-of-concern/correction is surfaced in `retractionStatus` but not flagged retracted); `dead_link` = a URL was checked and there is evidence it is gone: an HTTP error such as 404/410, or a DNS failure (`linkOutcome:"dead"`; a Wayback `archivedUrl` is attached when one exists). `linkOutcome` `blocked` (403/429/503), `redirected_to_root` (a deep URL ended at a site root or generic landing page) and `unreachable` (timeout, reset, refused, TLS) are unverified, not dead: `dead_link` is not set, `linkLive` is `false`, and the entry falls to `unchecked` (unless a DOI or academic match confirms it) with a `reason` naming the outcome; `not_found` = a DOI was looked up against Crossref and had **no match** — a possible fabrication; `unchecked` = the entry could not be corroborated by any check (no identifier, no live link) — **absence of evidence, not evidence of absence** (e.g. a book, a paywalled or offline source); `mischaracterized` = a claim was given and the fetched source does not address it. These are never conflated, and each carries a `reason` so a legitimate uncheckable source is never read as fake.
 - **Capped** at the first 200 entries per call; any overflow is reported in `skipped`/`skippedNote` (never silently dropped).
-- Session audits are scoped to the caller's own `(tenant, user)`. Degrades gracefully when a resolver/scraper is unconfigured; never panics.
+- Session audits are scoped to the caller's own `(tenant, user)`. A session source on an `ALLOW_PRIVATE_HOSTS` site is not link-checked (a session also records what search engines returned); give the URL in `entries` to check it. Degrades gracefully when a resolver/scraper is unconfigured; never panics.
 
 ### Annotations
 - ReadOnly: true · Idempotent: true · OpenWorld: true (queries live Crossref, the open web, and the Internet Archive)
@@ -1784,8 +1788,8 @@ Use `brand_research` when you need structured brand JSON. Use `brand-guidelines`
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `url` | string | no* | — | Domain or URL (e.g. `kaltura.com`, `https://kaltura.com`). Preferred when both are supplied. |
-| `company_name` | string | no* | — | Company name used to resolve domain when `url` is omitted. |
+| `url` | string | no* | — | Domain or URL (e.g. `kaltura.com`, `https://kaltura.com`). Preferred when both are supplied. An internal site (`ALLOW_PRIVATE_HOSTS`) is researched from its own pages only: BrandFetch and the `full` web search are skipped, so its name stays inside. |
+| `company_name` | string | no* | — | Company name used to resolve domain when `url` is omitted. The host name of an internal site (`ALLOW_PRIVATE_HOSTS`) is refused here: pass it in `url`. |
 | `depth` | string | no | `standard` | `quick` (meta only, ~1–2s), `standard` (adds brand-page probe, ~3–6s), `full` (adds web search, ~8–15s). |
 | `include_design_tokens` | bool | no | false | When true, include W3C DTCG `design_tokens` object for Style Dictionary / Tokens Studio / Figma Variables. |
 | `sessionId` | string | no | — | Link to a `sequential_search` session. |
@@ -2137,7 +2141,7 @@ Create or renew a saved login so `scrape_page` can read pages behind it. Call `s
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `url` | string | yes | http(s) page on the site you want to read, such as its login page or home page. Use the site itself, not a third-party sign-in page (for YouTube pass `https://www.youtube.com/`, not `accounts.google.com`): the login is saved for this URL's registrable domain only. Must have a registrable domain (no IP addresses, `localhost` or bare public suffixes) and no embedded credentials. Private and internal hosts are refused unless `ALLOW_PRIVATE_IPS=true` |
+| `url` | string | yes | http(s) page on the site you want to read, such as its login page or home page. Use the site itself, not a third-party sign-in page (for YouTube pass `https://www.youtube.com/`, not `accounts.google.com`): the login is saved for this URL's registrable domain only. Must have a registrable domain (no IP addresses, `localhost` or bare public suffixes) and no embedded credentials. Private and internal hosts are refused unless the host is in `ALLOW_PRIVATE_HOSTS` (or `ALLOW_PRIVATE_IPS=true`) |
 | `replace` | boolean | no | Default `false`. When a valid saved login for the site exists, `site_login` returns `already_signed_in` (with `kind`, `domain`, `expiresAt`) and saves nothing. Set `true` to sign in again, for example when `scrape_page` returns `loginRequired: true` |
 | `use_login_window` | boolean | no | Default `false`. Set `true` to open a separate visible window and save the sign-in as a private browser profile. Use it for LinkedIn and other sites that reject copied cookies, if you do not use Chrome, Edge or Brave, or cannot turn on remote debugging. Always used over HTTP. The window has none of your existing sessions, so you sign in by hand |
 
@@ -2304,7 +2308,7 @@ Read-only, on-demand views exposed as MCP Resources (not tools). Read with `Read
 | `stats://providers` | Configured Providers | Every configured provider by name and capability type |
 | `lenses://catalog` | Search Lens Catalog | All available search lenses — name, description, domain count, and whether a dedicated Custom Search Engine is configured. Pass a `name` to `web_search`, `academic_search`, `news_search`, or `image_search` as the `lens` parameter to restrict results to authoritative sources for that domain. |
 | `diagnostics://errors/recent` | Recent Errors | Bounded, newest-first ring of recent tool errors (redacted, tenant-scoped) |
-| `diagnostics://health` | Provider Health | Live circuit-breaker state per provider; empty when multi-provider routing is not enabled |
+| `diagnostics://health` | Provider Health | Live circuit-breaker state per provider (none listed when multi-provider routing is not enabled). Over STDIO, also the network settings in use: proxy and extra certificate files |
 | `diagnostics://panel/spend` | Research Panel Spend | `research_panel`'s per-tenant cost tracking (#303): today's spend, the configured daily cap, and remaining budget. Reports `"configured": false` when cost tracking isn't enabled (no price table or caps set) |
 | `research://artifact/{id}` | Research Artifact | Large-payload store for `scrape_page` (raw mode), `search_and_scrape`, and `research_export` results served via `resource_link` |
 

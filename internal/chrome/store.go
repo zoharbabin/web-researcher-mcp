@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
 )
 
 const (
@@ -77,7 +79,7 @@ func NewStore() *Store {
 		indexURL:  cftIndexURL,
 		urlPrefix: cftURLPrefix,
 		platform:  platform,
-		client:    &http.Client{Timeout: downloadTimeout},
+		client:    &http.Client{Timeout: downloadTimeout, Transport: netenv.NewTransport(netenv.TransportOptions{})},
 	}
 }
 

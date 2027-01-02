@@ -14,6 +14,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
@@ -215,7 +218,7 @@ func registerScrapePage(srv *mcp.Server, deps Dependencies) {
 			scrapeLimit = fullTextCap
 		}
 
-		cacheKey := scrapeCacheKey(input.URL, mode, maxLength)
+		cacheKey := scrapeCacheKey(input.URL, mode, maxLength) + deps.Scraper.PolicyTag()
 		if !authed {
 			if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok {
 				title := cachedScrapeTitle(cached)
@@ -694,7 +697,7 @@ func rawContentSizeFromCache(cached []byte) int {
 // only for inspecting source (JSON, HTML, plain text). The reported
 // contentType is the server's real Content-Type header (may be "").
 func scrapeRaw(ctx context.Context, deps Dependencies, input scrapePageInput, maxLength int, start time.Time, authed bool) (*mcp.CallToolResult, any, error) {
-	cacheKey := scrapeCacheKey(input.URL, "raw", maxLength)
+	cacheKey := scrapeCacheKey(input.URL, "raw", maxLength) + deps.Scraper.PolicyTag()
 	if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok && !authed {
 		recordToolCall(deps, "scrape_page", time.Since(start), nil, "", true)
 		auditToolCall(ctx, deps, "scrape_page", time.Since(start), nil, "")
@@ -900,8 +903,11 @@ func writeNegCache(ctx context.Context, deps Dependencies, url string, se *scrap
 	if errors.Is(se, chrome.ErrDownloading) {
 		return // the next try has a browser
 	}
+	if netenv.Explain(se) != "" {
+		return // a certificate or proxy setting: the user is about to fix it
+	}
 	val := strconv.Itoa(int(se.Kind)) + "\x00" + se.Message
-	deps.Cache.Set(ctx, negCacheKey(url), []byte(val), negCacheTTL(se.Kind))
+	deps.Cache.Set(ctx, negCacheKey(url)+deps.Scraper.PolicyTag(), []byte(val), negCacheTTL(se.Kind))
 }
 
 // negCacheLookup returns a reconstructed ScrapeError if url is in the negative
@@ -909,7 +915,7 @@ func writeNegCache(ctx context.Context, deps Dependencies, url string, se *scrap
 // error carries the SAME message as the original failure, preserving error
 // detail (the message may embed the URL; the audit sink masks it identically).
 func negCacheLookup(ctx context.Context, deps Dependencies, url string) *scraper.ScrapeError {
-	v, ok := deps.Cache.Get(ctx, negCacheKey(url))
+	v, ok := deps.Cache.Get(ctx, negCacheKey(url)+deps.Scraper.PolicyTag())
 	if !ok {
 		return nil
 	}
@@ -969,6 +975,11 @@ func scrapeErrorResponseHint(err error, url, hint string) *mcp.CallToolResult {
 	}
 
 	te := scrapeErrorToToolError(se)
+	if advice := netenv.Explain(se); advice != "" && se.Kind != scraper.ErrValidation {
+		te.Kind, te.Retryable, te.RetryAfterSeconds, te.SuggestedAction = ErrKindNetwork, false, nil, ActionInformUser
+		te.Detail = audit.MaskSecrets(se.Message)
+		return structuredError(fmt.Sprintf("Network settings blocked %s. %s", url, advice), te)
+	}
 	var msg string
 	switch se.Kind {
 	case scraper.ErrValidation:
@@ -980,6 +991,10 @@ func scrapeErrorResponseHint(err error, url, hint string) *mcp.CallToolResult {
 			break
 		}
 		msg = fmt.Sprintf("URL rejected for %s: %s. Provide a valid public http(s) URL.", url, se.Message)
+		// The advice says it all: the per-tier detail stays in the error object.
+		if advice := scraper.PrivateHostHint(url, se); advice != "" {
+			msg = fmt.Sprintf("URL rejected for %s. %s", url, advice)
+		}
 	case scraper.ErrBrowser:
 		msg = fmt.Sprintf("Scrape failed: Chrome unavailable. Set CHROME_PATH or install Chrome. Report at %s", issueURL)
 		if errors.Is(se, chrome.ErrDownloading) {

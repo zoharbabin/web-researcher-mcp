@@ -8,6 +8,7 @@ import (
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/config"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 )
 
 type WebSearchParams struct {
@@ -215,6 +216,15 @@ type PatentResult struct {
 	Granted  string `json:"granted,omitempty"`
 	PDF      string `json:"pdf,omitempty"`
 	Status   string `json:"status,omitempty"`
+}
+
+// answeredElsewhere reports an answer to a request for an endpoint in
+// ALLOW_PRIVATE_HOSTS that a redirect brought from a host that is not listed.
+// What a search engine on a listed host returns may open internal sites. That
+// trust is for the operator's own host, not for one it redirects to.
+func answeredElsewhere(endpoint string, resp *http.Response) bool {
+	return resp.Request != nil && resp.Request.URL != nil &&
+		scraper.ListedURL(endpoint) && !scraper.ListedURL(resp.Request.URL.String())
 }
 
 type Deps struct {

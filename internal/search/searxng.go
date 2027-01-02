@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,9 @@ func NewSearXNGProvider(baseURL, basicAuth string, headers map[string]string, de
 }
 
 func (s *SearXNGProvider) Name() string { return "searxng" }
+
+// Endpoint is the instance this provider asks.
+func (s *SearXNGProvider) Endpoint() string { return s.baseURL }
 
 func (s *SearXNGProvider) Web(ctx context.Context, params WebSearchParams) ([]SearchResult, error) {
 	q := url.Values{}
@@ -161,11 +165,14 @@ func (s *SearXNGProvider) doRequest(ctx context.Context, apiURL string) ([]byte,
 		req.Header.Set(k, v)
 	}
 
-	resp, err := s.deps.HTTPClient.Do(req)
+	resp, err := s.onOwnOrigin().Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if answeredElsewhere(s.baseURL, resp) {
+		return nil, errors.New("searxng: the instance redirected the search to a host that is not in ALLOW_PRIVATE_HOSTS")
+	}
 
 	if resp.StatusCode == 429 {
 		return nil, fmt.Errorf("searxng: rate limited: %w", circuit.ErrRateLimit)
@@ -204,4 +211,32 @@ type searxngResult struct {
 	PublishedDate string `json:"publishedDate,omitempty"`
 	ImgSrc        string `json:"img_src,omitempty"`
 	ThumbnailSrc  string `json:"thumbnail_src,omitempty"`
+}
+
+// onOwnOrigin is the HTTP client with one more rule for redirects: the
+// configured headers and credential are for the instance, so a redirect to
+// another scheme, host or port goes without them. Go by itself drops
+// Authorization only when the host name changes.
+func (s *SearXNGProvider) onOwnOrigin() *http.Client {
+	if len(s.headers) == 0 && s.basicAuth == "" {
+		return s.deps.HTTPClient
+	}
+	client := *s.deps.HTTPClient
+	next := client.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if first := via[0].URL; req.URL.Scheme != first.Scheme || req.URL.Host != first.Host {
+			for k := range s.headers {
+				req.Header.Del(k)
+			}
+			req.Header.Del("Authorization")
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &client
 }

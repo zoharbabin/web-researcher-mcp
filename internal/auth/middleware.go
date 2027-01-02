@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/config"
 	"github.com/zoharbabin/web-researcher-mcp/internal/persist"
@@ -95,7 +97,8 @@ func NewMiddlewareWithStore(cfg config.OAuthConfig, store persist.Store) *Middle
 		jwksCache: newJWKSCache(),
 		revoked:   newRevocationStore(store),
 		httpClient: &http.Client{
-			Timeout: 10 * time.Second,
+			Timeout:   10 * time.Second,
+			Transport: netenv.NewTransport(netenv.TransportOptions{}),
 		},
 		stopCh: make(chan struct{}),
 	}

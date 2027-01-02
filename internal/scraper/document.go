@@ -132,7 +132,7 @@ func (p *Pipeline) scrapeDocument(ctx context.Context, url string, maxLength int
 
 	respContentType := resp.Header.Get("Content-Type")
 	if looksLikeHTML(respContentType, body) {
-		return p.parseHTMLBody(ctx, url, body, respContentType, maxLength)
+		return p.parseHTMLBody(ctx, url, servedFrom(resp, url), body, respContentType, maxLength)
 	}
 
 	contentType := detectDocType(url, respContentType)

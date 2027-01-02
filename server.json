@@ -73,6 +73,11 @@
           "isSecret": true
         },
         {
+          "name": "ALLOW_PRIVATE_HOSTS",
+          "description": "Internal sites that may be read, comma-separated: host names, IPs or *.domain",
+          "isRequired": false
+        },
+        {
           "name": "TAVILY_API_KEY",
           "description": "Tavily Search API key",
           "isRequired": false,

@@ -165,8 +165,9 @@ Rate limited (google). Wait 60 seconds and retry, or try a different provider.
 | `rate_limited` | HTTP 429, quota exceeded | true | `retry_after_delay` |
 | `auth_required` | Provider HTTP 401 / invalid API key → `check_api_key`; scrape login wall (`ErrAuth`) → `inform_user` | false | `check_api_key` (provider) or `inform_user` (scrape) |
 | `blocked` | HTTP 403, remote bot detection | false | `inform_user` |
-| `validation` | Invalid input params, unsupported scheme, or SSRF / private-IP / blocked-host / allowlist denial | false | `inform_user` |
+| `validation` | Invalid input params, unsupported scheme, or SSRF / private-IP / blocked-host / allowlist denial (including a redirect that leaves `ALLOWED_DOMAINS`). For a private host that is not listed, the message says to add it to `ALLOW_PRIVATE_HOSTS` | false | `inform_user` |
 | `network` | Transient fault: timeout, connection refused (NOT DNS NXDOMAIN — see `not_found`) | true | `retry_after_delay` |
+| `network` (settings) | The machine's network settings block the request: a certificate the server does not trust, a proxy that refuses the request, or a proxy sign-in the server cannot do. The message says what to change | false | `inform_user` |
 | `content_empty` | Page loaded but no text extracted | true | `report_bug` |
 | `not_found` | HTTP 404/410 (page does not exist), or a DNS NXDOMAIN (domain does not exist) | false | `inform_user` |
 | `browser_unavailable` | Chrome not found/failed | false | `report_bug` |

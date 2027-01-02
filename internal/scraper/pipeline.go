@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -12,10 +13,11 @@ import (
 	"time"
 
 	"github.com/go-rod/stealth"
+	"golang.org/x/net/idna"
+
 	"github.com/zoharbabin/web-researcher-mcp/internal/auth"
 	"github.com/zoharbabin/web-researcher-mcp/internal/chrome"
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
-	"golang.org/x/net/idna"
 )
 
 type PipelineConfig struct {
@@ -40,9 +42,12 @@ type PipelineConfig struct {
 	// cap — same behavior as before this field existed).
 	MaxConcurrencyPerTenant int
 	AllowPrivateIPs         bool
-	AllowedDomains          []string
-	ChromePath              string
-	ChromeNoSandbox         bool // every browser runs without Chrome's sandbox (CHROME_NO_SANDBOX)
+	// IsolateBrowserScrapes gives every browser scrape its own cookies and
+	// cache. Set it when the server has more than one user.
+	IsolateBrowserScrapes bool
+	AllowedDomains        []string
+	ChromePath            string
+	ChromeNoSandbox       bool // every browser runs without Chrome's sandbox (CHROME_NO_SANDBOX)
 	// BrowserStore downloads Chrome for machines with no browser; nil turns that off.
 	BrowserStore *chrome.Store
 	// BrowserIdleTimeout closes the browser pool's Chromium process after this
@@ -224,6 +229,9 @@ type ScrapeResult struct {
 	// wrapper (e.g. a HuggingFace Space). Unexported: pipeline-internal
 	// provenance, never serialized.
 	iframeCandidates []string
+	// iframeFrom is the address of the document the candidates came from,
+	// after redirects: the page that is answerable for them.
+	iframeFrom string
 	// rawBody is the tier's pre-extraction bytes: the decompressed HTML body
 	// for stealth/html (before extractArticleContent/extractMainContent
 	// strip it down to Content), the downloaded document bytes for
@@ -428,7 +436,7 @@ func NewPipeline(cfg PipelineConfig) *Pipeline {
 		browserPerTenant = cfg.MaxBrowserConcurrency
 	}
 
-	return &Pipeline{
+	p := &Pipeline{
 		client:                 NewSSRFSafeClient(cfg.AllowPrivateIPs),
 		semaphore:              make(chan struct{}, cfg.MaxConcurrency),
 		browserSemaphore:       make(chan struct{}, cfg.MaxBrowserConcurrency),
@@ -436,6 +444,8 @@ func NewPipeline(cfg PipelineConfig) *Pipeline {
 		tenantBrowserSemaphore: newTenantLimiter(browserPerTenant, 0),
 		config:                 cfg,
 	}
+	p.holdRedirects(p.client)
+	return p
 }
 
 // fastSlotHeld marks a context whose caller already holds a fast-tier slot.
@@ -710,9 +720,10 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 	//
 	// A scrape carrying vault cookies (issue #241) also skips both: neither can
 	// see a login-gated page, and the URL of an authenticated page should not be
-	// sent to a third party.
+	// sent to a third party. An allowlist skips them too: they follow redirects
+	// on their own side, where it cannot be applied.
 	hasCookies := len(cookiesFrom(ctx)) > 0
-	if !raw && !hasCookies {
+	if !raw && !hasCookies && !p.restricted() {
 		tiers = append(tiers, namedTier{"jina", p.scrapeJina})
 	}
 	tiers = append(tiers, namedTier{"html", p.scrapeHTML})
@@ -730,7 +741,7 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 	// to follow speculatively. Also skipped entirely in raw mode (see jina
 	// above — same cloud-proxy incompatibility, plus it is a paid tier raw
 	// mode must never trigger).
-	if p.config.ExaAPIKey != "" && depth == 0 && !raw && !hasCookies {
+	if p.config.ExaAPIKey != "" && depth == 0 && !raw && !hasCookies && !p.restricted() {
 		tiers = append(tiers, namedTier{"exa", p.scrapeExa})
 	}
 
@@ -914,7 +925,7 @@ func (p *Pipeline) tieredFallback(ctx context.Context, url string, maxLength, de
 	// errors (each tier's SSRF-safe client reports it inside its message). Such a
 	// denial must never be presented as a retryable network failure, so detect it
 	// in the composite detail and classify the whole result as validation.
-	if isSSRFDenial(detail) {
+	if isSSRFDenial(detail) || strings.Contains(detail, errDomainNotAllowed.Error()) {
 		highestKind = ErrValidation
 	}
 
@@ -967,6 +978,14 @@ func (p *Pipeline) followIframeCandidates(ctx context.Context, shell *ScrapeResu
 			continue
 		}
 		tried++
+		// A public page may not frame a listed internal site into the result.
+		// The page is the document that named the frame, which after a
+		// redirect is not the address that was asked for.
+		if from, err := url.Parse(cmp.Or(shell.iframeFrom, shell.URL)); err == nil {
+			if to, err := url.Parse(candidate); err == nil && leadsInward(from, to, p.config.AllowPrivateIPs) {
+				continue
+			}
+		}
 		inner, ierr := p.tieredFallback(ctx, candidate, maxLength, depth+1, raw)
 		if ierr != nil || inner == nil || inner.walled() {
 			continue
@@ -1195,7 +1214,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	if err := validateScrapeURL(rawURL); err != nil {
 		return nil
 	}
-	if !p.browserEnabled() {
+	if !p.isDomainAllowed(rawURL) || !p.browserEnabled() || refuseFoundLink(ctx, rawURL) != nil {
 		return nil
 	}
 	// Browser-tier slot, not the shared fast-tier one (#472) — this is a
@@ -1216,14 +1235,32 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 		return nil
 	}
 
-	page, err := stealth.Page(browser)
+	if !listedURL(rawURL) {
+		ctx = withoutPrivateHosts(ctx)
+	}
+	via, upstream, open, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
+	if err != nil {
+		return nil
+	}
+	scope, done, err := bp.scopeFor(browser, scopeRoute{via, upstream}, p.config.IsolateBrowserScrapes)
+	if err != nil {
+		return nil
+	}
+	defer done()
+	page, err := stealth.Page(scope)
 	if err != nil {
 		return nil
 	}
 	defer page.Close()
 	page = page.Context(ctx)
 
-	if err := page.Navigate(rawURL); err != nil {
+	guard, err := p.guardPage(ctx, page, scopeRoute{via, upstream})
+	if err != nil {
+		return nil
+	}
+	defer guard.close()
+
+	if err := page.Navigate(open); err != nil {
 		return nil
 	}
 
@@ -1239,6 +1276,10 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	stableCancel()
 
 	links, _ := extractPageLinks(page)
+	// A script may have tried to move the page somewhere blocked meanwhile.
+	if guard.refusedPage(nil) {
+		return nil
+	}
 	return links
 }
 

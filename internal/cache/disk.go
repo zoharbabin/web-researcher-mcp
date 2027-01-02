@@ -3,6 +3,7 @@ package cache
 import (
 	"context"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"log/slog"
@@ -16,8 +17,9 @@ import (
 // (independent of the build version). It is mixed into the version sentinel so
 // a format break invalidates the cache cleanly even when the build version is
 // unchanged, avoiding decrypt-failure churn. Bumped to v2 for the AAD-bound
-// AES-GCM format (M7).
-const diskFormatVersion = "v2"
+// AES-GCM format (M7), and to v3 when files were named by a hash of the whole
+// key.
+const diskFormatVersion = "v3"
 
 type DiskCache struct {
 	mu      sync.RWMutex
@@ -182,12 +184,11 @@ func (d *DiskCache) cleanup() {
 	}
 }
 
+// filePath names the file by a hash of the whole key, so two keys never share
+// a file however long they are or however they begin.
 func (d *DiskCache) filePath(key string) string {
-	safe := hex.EncodeToString([]byte(key))
-	if len(safe) > 64 {
-		safe = safe[:64]
-	}
-	return filepath.Join(d.dir, safe+".cache")
+	sum := sha256.Sum256([]byte(key))
+	return filepath.Join(d.dir, hex.EncodeToString(sum[:])+".cache")
 }
 
 // aad binds a blob to its cache key so a ciphertext written for one key cannot

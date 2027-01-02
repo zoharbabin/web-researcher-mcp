@@ -77,6 +77,9 @@ func clampClaim(claim string) string {
 type auditItem struct {
 	entry content.BibEntry
 	claim string
+	// found marks a URL the caller did not give in this call: a session also
+	// records what search engines returned.
+	found bool
 }
 
 type auditBibliographyInput struct {
@@ -211,7 +214,7 @@ func collectAuditEntries(ctx context.Context, deps Dependencies, input auditBibl
 		}
 		out := make([]auditItem, 0, len(sess.Sources))
 		for _, s := range sess.Sources {
-			out = append(out, auditItem{entry: content.BibEntry{URL: s.URL, Title: s.Title, Author: s.Author, Date: s.Date, DOI: s.DOI}})
+			out = append(out, auditItem{entry: content.BibEntry{URL: s.URL, Title: s.Title, Author: s.Author, Date: s.Date, DOI: s.DOI}, found: true})
 		}
 		return out, "session", nil
 	}
@@ -267,6 +270,7 @@ type auditEntryResult struct {
 	Title        string
 	DOI          string
 	URL          string
+	urlFound     bool                     // URL came from a paper index or a session, not from the caller
 	Exists       *bool                    // nil = no existence check was possible
 	ExistChecked bool                     // true if an authoritative existence lookup ran (DOI→Crossref or title→academic)
 	Retraction   *search.RetractionStatus // nil = clean/unknown
@@ -369,9 +373,15 @@ func auditEntries(ctx context.Context, deps Dependencies, auditItems []auditItem
 	// through the shared helper so liveness/archive behavior is identical to
 	// research_export / search_and_scrape / verify_citation. Returns nil when no
 	// verifier is configured (the per-entry attach below is then skipped).
+	// A found URL on a listed internal host is left unchecked, as in the other
+	// session tools: checking it would send a request there that the caller
+	// did not ask for.
 	urls := make([]string, len(auditItems))
 	for i, it := range auditItems {
 		urls[i] = strings.TrimSpace(it.entry.URL)
+		if it.found && scraper.ListedURL(urls[i]) {
+			urls[i] = ""
+		}
 	}
 	linkStatuses := verifyLinkStatuses(ctx, deps, urls)
 
@@ -389,9 +399,10 @@ func auditEntries(ctx context.Context, deps Dependencies, auditItems []auditItem
 			r.DOI = detectDOI(it.entry.URL) // a doi.org URL still carries a DOI
 		}
 		r.URL = strings.TrimSpace(it.entry.URL)
+		r.urlFound = it.found
 
 		// Attach the batched link result (no extra network).
-		if i < len(linkStatuses) && r.URL != "" {
+		if i < len(linkStatuses) && urls[i] != "" {
 			st := linkStatuses[i]
 			live := st.Live
 			r.LinkLive = &live
@@ -458,6 +469,7 @@ func auditOneEntry(ctx context.Context, deps Dependencies, e content.BibEntry, r
 			if r.URL == "" {
 				if rec := lookupRecordByDOI(ctx, deps, r.DOI); rec != nil {
 					r.URL = bestClaimURL(rec, r.DOI)
+					r.urlFound = r.URL != ""
 				}
 			}
 			// Authoritative cross-registrar existence (#226, #432): consulted
@@ -544,6 +556,9 @@ func auditOneEntry(ctx context.Context, deps Dependencies, e content.BibEntry, r
 // hallucination. The reader judges direction from ClaimEvidence. Best-effort: a
 // missing scraper / unfetchable source yields source_unavailable, never an error.
 func auditClaimCoverage(ctx context.Context, deps Dependencies, r *auditEntryResult) {
+	if r.urlFound {
+		ctx = scraper.FoundElsewhere(ctx)
+	}
 	// Prefer the live URL; fall back to the Wayback snapshot when the link is dead.
 	// URL selection is caller-specific (corpus entry state), so it stays here; the
 	// fetch + lexical coverage is the shared claimCoverageFor (#195).
@@ -557,6 +572,7 @@ func auditClaimCoverage(ctx context.Context, deps Dependencies, r *auditEntryRes
 		fetchURL = r.URL
 	} else if r.ArchivedURL != "" {
 		fetchURL = r.ArchivedURL
+		ctx = scraper.FoundElsewhere(ctx)
 	} else if r.URL != "" && r.LinkLive == nil {
 		// No liveness verdict (verifier absent) — try the URL directly.
 		fetchURL = r.URL

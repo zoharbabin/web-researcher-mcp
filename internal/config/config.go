@@ -64,6 +64,7 @@ type Config struct {
 	RateLimit                     RateLimitConfig
 	AllowPrivateIPs               bool
 	AllowedDomains                []string
+	AllowPrivateHosts             []string // internal sites that may resolve to private addresses
 	ChromePath                    string
 	ChromeNoSandbox               bool // CHROME_NO_SANDBOX: run every browser without Chrome's sandbox (containers)
 	ChromeAutoDownload            bool // CHROME_AUTO_DOWNLOAD: fetch Chrome for Testing when no browser is installed
@@ -725,6 +726,7 @@ func Load() (*Config, error) {
 		},
 		AllowPrivateIPs:    envBool("ALLOW_PRIVATE_IPS", false),
 		AllowedDomains:     splitCSV(os.Getenv("ALLOWED_DOMAINS")),
+		AllowPrivateHosts:  splitCSV(os.Getenv("ALLOW_PRIVATE_HOSTS")),
 		ChromePath:         os.Getenv("CHROME_PATH"),
 		ChromeNoSandbox:    envBool("CHROME_NO_SANDBOX", false),
 		ChromeAutoDownload: envBool("CHROME_AUTO_DOWNLOAD", true),

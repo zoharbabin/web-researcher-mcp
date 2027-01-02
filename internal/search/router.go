@@ -86,6 +86,7 @@ type FallbackNotifier func(op Operation, from, to, reason string)
 // Dependencies maps in the tool layer, since each has at most one active
 // provider today and needs no fallback ladder.
 type Router struct {
+	breakerConfig       circuit.Config
 	mu                  sync.RWMutex
 	providers           map[string]Provider
 	breakers            map[string]*circuit.Breaker
@@ -123,6 +124,8 @@ var (
 
 // RouterConfig configures the Router.
 type RouterConfig struct {
+	// Epoch is circuit.Config.Epoch for every breaker the Router creates.
+	Epoch             func() uint64
 	Routing           RoutingConfig
 	Notifier          FallbackNotifier
 	Logger            *slog.Logger
@@ -148,8 +151,10 @@ var depthNumResults = map[string]int{
 // and keyed by their Name(). Each gets its own circuit breaker for isolation.
 func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	breakers := make(map[string]*circuit.Breaker, len(providers))
+	breakerConfig := routerBreakerConfig
+	breakerConfig.Epoch = cfg.Epoch
 	for name := range providers {
-		breakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		breakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	patentProviders := cfg.PatentProviders
@@ -158,7 +163,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 	patentBreakers := make(map[string]*circuit.Breaker, len(patentProviders))
 	for name := range patentProviders {
-		patentBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		patentBreakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	academicProviders := cfg.AcademicProviders
@@ -167,7 +172,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 	academicBreakers := make(map[string]*circuit.Breaker, len(academicProviders))
 	for name := range academicProviders {
-		academicBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		academicBreakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	logger := cfg.Logger
@@ -176,6 +181,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 
 	r := &Router{
+		breakerConfig:       breakerConfig,
 		providers:           providers,
 		breakers:            breakers,
 		patentProviders:     patentProviders,
@@ -214,7 +220,8 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpWeb, priority[i-1], name, "circuit_open")
 			}
@@ -239,13 +246,13 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 					}
 				}
 			}
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "web", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -273,7 +280,8 @@ func (r *Router) Images(ctx context.Context, params ImageSearchParams) ([]ImageR
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpImages, priority[i-1], name, "circuit_open")
 			}
@@ -283,13 +291,13 @@ func (r *Router) Images(ctx context.Context, params ImageSearchParams) ([]ImageR
 
 		results, err := p.Images(ctx, params)
 		if err == nil {
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "images", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -317,7 +325,8 @@ func (r *Router) News(ctx context.Context, params NewsSearchParams) ([]NewsResul
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpNews, priority[i-1], name, "circuit_open")
 			}
@@ -327,13 +336,13 @@ func (r *Router) News(ctx context.Context, params NewsSearchParams) ([]NewsResul
 
 		results, err := p.News(ctx, params)
 		if err == nil {
-			r.recordSuccess(name)
+			r.recordSuccess(name, began)
 			trace.served(name)
 			return results, nil
 		}
 
 		lastErr = err
-		r.recordFailure(name, err)
+		r.recordFailure(name, began, err)
 		r.logger.Warn("provider failed, trying next",
 			"provider", name, "operation", "news", "error", audit.MaskSecrets(err.Error()))
 		trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -363,7 +372,8 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 				continue
 			}
 			trace.attempt(name)
-			if !r.isHealthy(name) {
+			began, admitted := r.admit(name)
+			if !admitted {
 				trace.fellBack(FallbackReasonCircuitOpen)
 				continue
 			}
@@ -375,12 +385,12 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 			}
 			results, err := ps.Patents(ctx, params)
 			if err == nil {
-				r.recordSuccess(name)
+				r.recordSuccess(name, began)
 				trace.served(name)
 				return results, nil
 			}
 			lastErr = err
-			r.recordFailure(name, err)
+			r.recordFailure(name, began, err)
 			r.logger.Warn("patent provider failed, trying next",
 				"provider", name, "operation", "patents", "error", audit.MaskSecrets(err.Error()))
 			trace.fellBack(FallbackReasonPrimaryUnavailable)
@@ -401,9 +411,13 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 		trace.attempt(name)
 		// Ready(), not State()==Open: a passive State() read never performs
 		// the Open->HalfOpen transition (#469).
-		if hasBrk && !breaker.Ready() {
-			trace.fellBack(FallbackReasonCircuitOpen)
-			continue
+		var began circuit.Mark
+		if hasBrk {
+			var admitted bool
+			if began, admitted = breaker.Admit(); !admitted {
+				trace.fellBack(FallbackReasonCircuitOpen)
+				continue
+			}
 		}
 		if !pp.Metadata().MatchesRegion(params.PatentOffice) {
 			continue
@@ -412,14 +426,14 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 		results, err := pp.Patents(ctx, params)
 		if err == nil {
 			if hasBrk {
-				_ = breaker.Execute(func() error { return nil })
+				breaker.Record(began, nil)
 			}
 			trace.served(name)
 			return results, nil
 		}
 		lastErr = err
 		if hasBrk {
-			_ = breaker.Execute(func() error { return err })
+			breaker.Record(began, err)
 		}
 		r.logger.Warn("patent provider failed, trying next",
 			"provider", name, "operation", "patents", "error", audit.MaskSecrets(err.Error()))
@@ -442,7 +456,7 @@ func (r *Router) RegisterPatentProviders(providers map[string]PatentProvider) {
 	for name, p := range providers {
 		r.patentProviders[name] = p
 		if _, exists := r.patentBreakers[name]; !exists {
-			r.patentBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+			r.patentBreakers[name] = circuit.New(r.breakerConfig.WithName(name))
 		}
 	}
 }
@@ -501,22 +515,26 @@ func (r *Router) Scholarly(ctx context.Context, params AcademicSearchParams) ([]
 		trace.attempt(name)
 		// Ready(), not State()==Open: a passive State() read never performs
 		// the Open->HalfOpen transition (#469).
-		if hasBrk && !breaker.Ready() {
-			trace.fellBack(FallbackReasonCircuitOpen)
-			continue
+		var began circuit.Mark
+		if hasBrk {
+			var admitted bool
+			if began, admitted = breaker.Admit(); !admitted {
+				trace.fellBack(FallbackReasonCircuitOpen)
+				continue
+			}
 		}
 
 		results, err := ap.Scholarly(ctx, params)
 		if err == nil {
 			if hasBrk {
-				_ = breaker.Execute(func() error { return nil })
+				breaker.Record(began, nil)
 			}
 			trace.served(name)
 			return results, nil
 		}
 		lastErr = err
 		if hasBrk {
-			_ = breaker.Execute(func() error { return err })
+			breaker.Record(began, err)
 		}
 		r.logger.Warn("academic provider failed, trying next",
 			"provider", name, "operation", "academic", "error", audit.MaskSecrets(err.Error()))
@@ -539,7 +557,7 @@ func (r *Router) RegisterAcademicProviders(providers map[string]AcademicProvider
 	for name, p := range providers {
 		r.academicProviders[name] = p
 		if _, exists := r.academicBreakers[name]; !exists {
-			r.academicBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+			r.academicBreakers[name] = circuit.New(r.breakerConfig.WithName(name))
 		}
 	}
 }
@@ -658,24 +676,37 @@ func (r *Router) isHealthy(name string) bool {
 	return breaker.Ready()
 }
 
-func (r *Router) recordSuccess(name string) {
+// admit reports whether the provider's breaker lets a call start, and where
+// the call starts for it. Give the mark back with the outcome: one that
+// arrives after a network change, or after the breaker opened, is dropped.
+func (r *Router) admit(name string) (circuit.Mark, bool) {
+	r.mu.RLock()
+	breaker, ok := r.breakers[name]
+	r.mu.RUnlock()
+	if !ok {
+		return circuit.Mark{}, false
+	}
+	return breaker.Admit()
+}
+
+func (r *Router) recordSuccess(name string, began circuit.Mark) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if ok {
-		_ = breaker.Execute(func() error { return nil })
+		breaker.Record(began, nil)
 	}
 }
 
 // recordFailure forwards the real provider error to the circuit breaker for
 // that provider. If err wraps circuit.ErrRateLimit, the breaker opens
 // immediately.
-func (r *Router) recordFailure(name string, err error) {
+func (r *Router) recordFailure(name string, began circuit.Mark, err error) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if ok {
-		_ = breaker.Execute(func() error { return err })
+		breaker.Record(began, err)
 	}
 }
 

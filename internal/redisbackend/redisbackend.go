@@ -30,6 +30,8 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
 
@@ -116,6 +118,9 @@ func Connect(ctx context.Context, cfg Config) (*Backends, error) {
 		return nil, fmt.Errorf("redisbackend: invalid REDIS_URL: %w", err)
 	}
 	opts.DialTimeout = cfg.DialTimeout
+	if opts.TLSConfig != nil {
+		opts.TLSConfig.RootCAs = netenv.Default().RootCAs()
+	}
 	client := redis.NewClient(opts)
 
 	// Fail-fast connectivity check: the operator opted into distributed state by

@@ -332,6 +332,7 @@ Notes:
 - **Never logged.** The credential and header values never appear in logs, errors, or audit records — messages name only the variable or the header name.
 - **Fail-closed & validated.** A malformed value — Basic auth without a `user:password` shape, a header missing its `:`, an invalid header name, or a newline/control character in a value — is rejected at startup and never sent on the wire. In HTTP mode (`PORT` set) the server refuses to start; in STDIO mode it logs the error and drops the bad value (matching the existing zero-config startup behavior). Either way the malformed credential is never used.
 - **No commas or newlines inside a header value** — commas delimit the pairs, and newlines are rejected to prevent header injection.
+- **Instance only.** A redirect from the instance to another scheme, host or port goes without the headers and the credential.
 - **Precedence.** A custom `Authorization` header in `SEARXNG_HEADERS` overrides `SEARXNG_BASIC_AUTH` (last writer wins), which lets a bearer-token proxy take priority.
 - Auth applies whenever `SEARXNG_URL` is set — including when SearXNG is only a `SEARCH_ROUTING` or fallback target, not just when `SEARCH_PROVIDER=searxng`.
 - Never commit real credentials; set these as deployment secrets.
@@ -368,10 +369,10 @@ A new instance has no engines, and every search fails until you add some. In deg
 ```bash
 export SEARCH_PROVIDER=degoog
 export DEGOOG_URL=http://localhost:4444
-export ALLOW_PRIVATE_IPS=true   # needed for localhost or a private address
+export ALLOW_PRIVATE_HOSTS=localhost   # needed for localhost or a private address
 ```
 
-`ALLOW_PRIVATE_IPS=true` also lets `scrape_page` and the other fetch tools reach your private network. In a shared HTTP deployment, put degoog on a public address you control instead, or accept that risk. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `SSRF protection blocked the DEGOOG_URL host` means this check stopped the request.
+Listing a host also lets `scrape_page` and the other fetch tools read it, and in a shared HTTP deployment every caller can. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `SSRF protection blocked the DEGOOG_URL host` means this check stopped the request.
 
 To use degoog with fallback, add it to routing, for example `SEARCH_ROUTING=degoog,duckduckgo`.
 

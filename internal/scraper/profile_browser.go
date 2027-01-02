@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -43,6 +44,17 @@ const (
 // main-frame hop is checked, so the profile never leaves its own site or
 // reaches a private address. The caller repacks spec.Dir afterwards.
 func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLength int, spec ProfileSpec) (*ScrapeResult, error) {
+	before := signInProxy(rawURL)
+	result, err := p.scrapeWithProfileOnce(ctx, rawURL, maxLength, spec)
+	// As in scrapeBrowser: a site whose proxy wants a sign-in from the browser
+	// gets a second try that way.
+	if err != nil && ctx.Err() == nil && before == "" && signInProxy(rawURL) != "" {
+		return p.scrapeWithProfileOnce(ctx, rawURL, maxLength, spec)
+	}
+	return result, err
+}
+
+func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, maxLength int, spec ProfileSpec) (*ScrapeResult, error) {
 	if err := validateScrapeURL(rawURL); err != nil {
 		return nil, validationError(rawURL, "", err, err.Error())
 	}
@@ -52,7 +64,10 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	if !onProfileSite(rawURL, spec.Domain) {
 		return nil, validationError(rawURL, "browser", nil, "the saved sign-in is for "+spec.Domain+" only")
 	}
-	if err := validateURLHost(ctx, rawURL, p.config.AllowPrivateIPs); err != nil {
+	// Checked as it will be opened: on a proxy sign-in route asked for the
+	// site's https address, that address and its route.
+	_, opened := signInRoute(rawURL)
+	if err := validateURLHost(ctx, opened, p.config.AllowPrivateIPs); err != nil {
 		return nil, validationError(rawURL, "browser", err, "profile navigation blocked: "+err.Error())
 	}
 	if p.config.ChromePath == chromeDisabled {
@@ -77,7 +92,20 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	if bin == "" {
 		bin = cookievault.ResolveBrowser(p.config.ChromePath, p.config.BrowserStore)
 	}
-	pb, err := cookievault.LaunchBrowser(cookievault.BrowserLaunch{Bin: bin, Dir: spec.Dir, Headless: true, NoSandbox: p.config.ChromeNoSandbox})
+	launch := cookievault.BrowserLaunch{Bin: bin, Dir: spec.Dir, Headless: true, NoSandbox: p.config.ChromeNoSandbox}
+	if !listedURL(rawURL) {
+		ctx = withoutPrivateHosts(ctx)
+	}
+	via, upstream, open, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
+	if err != nil {
+		return nil, browserError(rawURL, err, "the browser's filtering proxy could not start")
+	}
+	if via != nil {
+		launch.ProxyServer = via.server()
+	} else if launch.ProxyServer, err = signInRules(upstream); err != nil {
+		return nil, browserError(rawURL, err, "the browser's route could not be set up")
+	}
+	pb, err := cookievault.LaunchBrowser(launch)
 	if err != nil {
 		return nil, browserError(rawURL, err, "could not start the browser for the saved sign-in")
 	}
@@ -90,45 +118,85 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	}
 	defer func() { _ = page.Close() }()
 
-	// Every request is checked. Pages (documents) must stay on the profile's
-	// site and resolve to public addresses. Other requests (scripts, images,
-	// XHR) may go to any site that resolves to a public address, so the signed-in
-	// page cannot reach internal hosts.
+	// Pages (documents) must stay on the profile's site and on the allowlist.
+	// Other requests (scripts, images, XHR) may go to any site. Which addresses
+	// a request may reach is the filtering proxy's call, or this check's when
+	// the browser connects by itself.
 	var offSite atomic.Pointer[string]
-	var hostVerdicts sync.Map // host -> public (bool)
-	public := func(host string) bool {
-		if host == "" {
+	var offList atomic.Bool
+	var hostVerdicts sync.Map // host and route -> public (bool)
+	public := func(u *url.URL) bool {
+		if u.Hostname() == "" {
 			return true
 		}
-		if v, ok := hostVerdicts.Load(host); ok {
+		// A verdict holds for the route it was made for.
+		key := routeOf(u)
+		if v, ok := hostVerdicts.Load(key); ok {
 			return v.(bool)
 		}
-		ok := ValidateHost(ctx, host, p.config.AllowPrivateIPs) == nil
-		hostVerdicts.Store(host, ok)
+		// Not ctx: the page is still guarded while it closes, after ctx ends.
+		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		ok := key.check(lookup, p.config.AllowPrivateIPs) == nil
+		hostVerdicts.Store(key, ok)
 		return ok
 	}
-	router := page.HijackRequests()
-	if err := router.Add("*", "", func(h *rod.Hijack) {
-		u := h.Request.URL()
+	// As in guardPage: no public document in a page that may reach listed hosts.
+	inward := !p.config.AllowPrivateIPs && privateHostsOpenTo(ctx)
+	allow := func(u *url.URL, isDoc bool) bool {
 		if u == nil {
-			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-			return
+			return false
 		}
 		host := u.Hostname()
-		isDoc := h.Request.Type() == proto.NetworkResourceTypeDocument
-		if blockProfileRequest(isDoc, u.String(), host, spec.Domain, public) {
+		if isDoc && (u.Scheme == "http" || u.Scheme == "https") && !p.isDomainAllowed(u.String()) {
+			offList.Store(true)
+			return false
+		}
+		if isDoc && inward && host != "" && !isPrivateHost(host) {
+			offSite.CompareAndSwap(nil, &host)
+			return false
+		}
+		if blockProfileRequest(isDoc, u.String(), host, spec.Domain, func(string) bool { return public(u) }) {
 			if isDoc && !onProfileSite(u.String(), spec.Domain) {
 				offSite.CompareAndSwap(nil, &host)
 			}
-			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-			return
+			return false
 		}
-		h.ContinueRequest(&proto.FetchContinueRequest{})
-	}); err != nil {
+		// The browser has one proxy here. What the settings route another
+		// way is not sent to it.
+		return via != nil || host == "" || onSignInRoute(upstream, u)
+	}
+	if via == nil {
+		// No WebRTC and no service workers, new or already in the profile:
+		// neither is paused for a check.
+		if _, err := page.EvalOnNewDocument(noPeerConnections + "\n" + noServiceWorkers); err != nil {
+			return nil, browserError(rawURL, err, "could not guard navigation")
+		}
+		if err := passServiceWorkers(page); err != nil {
+			return nil, browserError(rawURL, err, "could not guard navigation")
+		}
+	}
+	stop, err := interceptRequests(page, via, allow)
+	if err != nil {
 		return nil, browserError(rawURL, err, "could not guard navigation")
 	}
-	go router.Run()
-	defer func() { _ = router.Stop() }()
+	var broken atomic.Bool
+	stopFrames, err := guardChildTargets(page, via == nil, allow, func() {
+		if broken.CompareAndSwap(false, true) {
+			_ = page.Context(context.Background()).Timeout(livenessCheckTimeout).Navigate("about:blank")
+		}
+	})
+	if err != nil {
+		stop()
+		return nil, browserError(rawURL, err, "could not guard navigation")
+	}
+	// The page is closed before its requests stop being checked, whatever ends
+	// the scrape, so nothing it sends on the way out goes unseen.
+	defer func() {
+		leavePage(page)
+		stopFrames()
+		stop()
+	}()
 
 	var mainStatus int
 	var gotStatus bool
@@ -141,13 +209,19 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 		},
 		func(e *proto.PageFrameNavigated) bool { return e.Frame.ID == page.FrameID },
 	)
-	if err := page.Navigate(rawURL); err != nil {
+	if err := page.Navigate(open); err != nil {
+		if offList.Load() {
+			return nil, offListError(rawURL, "browser")
+		}
 		if host := offSite.Load(); host != nil {
 			return nil, offSiteError(rawURL, *host)
 		}
 		return nil, networkError(rawURL, "browser", fmt.Errorf("navigation failed: %w", err))
 	}
 	waitNav()
+	if offList.Load() {
+		return nil, offListError(rawURL, "browser")
+	}
 	if host := offSite.Load(); host != nil {
 		return nil, offSiteError(rawURL, *host)
 	}
@@ -160,6 +234,9 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	loadCancel()
 
 	text, err := stableContent(ctx, page, rawURL)
+	if broken.Load() {
+		return nil, unguardedError(rawURL)
+	}
 	if err != nil {
 		return nil, err
 	}

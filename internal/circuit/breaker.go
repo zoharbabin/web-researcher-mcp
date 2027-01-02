@@ -60,6 +60,9 @@ type Config struct {
 	// as "Rate limited (). Wait 60 seconds..." with the provider name silently
 	// dropped from both the message and the structured JSON error).
 	Name string
+	// Epoch, when set, counts changes to the world outside the provider, such as
+	// the machine's network settings. A change forgets earlier failures.
+	Epoch func() uint64
 }
 
 type Breaker struct {
@@ -72,7 +75,14 @@ type Breaker struct {
 	halfOpenAttempts int
 	config           Config
 	name             string
+	epoch            uint64
+	epochSeen        bool
+	opened           uint64 // how many times the breaker has opened
 }
+
+// Mark is where a call starts: the epoch, and how many times the breaker had
+// opened by then.
+type Mark struct{ epoch, opened uint64 }
 
 // WithName returns a copy of cfg with Name set — used at each provider's
 // construction site (e.g. circuit.New(deps.Circuit.WithName(name))) so a
@@ -92,29 +102,66 @@ func New(cfg Config) *Breaker {
 	if cfg.HalfOpenAttempts <= 0 {
 		cfg.HalfOpenAttempts = 1
 	}
+	// Epoch is first read on use: at startup it may still be reading the
+	// machine's network settings.
 	return &Breaker{config: cfg, name: cfg.Name}
 }
 
 func (b *Breaker) Execute(fn func() error) error {
-	if !b.allowRequest() {
+	mark, admitted := b.Admit()
+	if !admitted {
 		if b.name != "" {
 			return fmt.Errorf("%s: %w", b.name, ErrCircuitOpen)
 		}
 		return ErrCircuitOpen
 	}
-
 	err := fn()
+	b.Record(mark, err)
+	return err
+}
 
+// Mark is where a call starts. Take it before the call and give it to Record
+// with the outcome. A caller that also asks whether the call may start uses
+// Admit, which does both at once.
+func (b *Breaker) Mark() Mark {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return Mark{b.epoch, b.opened}
+}
 
+// Admit reports whether a call may start, as Ready does, and where it starts.
+// Both are read in one step: a call admitted just before the breaker opens
+// must not get the mark of the cycle that follows.
+func (b *Breaker) Admit() (Mark, bool) {
+	if b.config.Epoch != nil {
+		// Read outside the lock: it may take a moment.
+		b.moveTo(b.config.Epoch())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Mark{b.epoch, b.opened}, b.allowLocked()
+}
+
+// Record counts the outcome of a call that began at mark. An outcome from
+// before the latest epoch change is dropped: it says nothing about the world
+// as it is now. So is one from before the breaker last opened: a call that
+// began earlier must not close it, move its cooldown, or decide the recovery
+// probe that follows.
+func (b *Breaker) Record(mark Mark, err error) {
+	if b.config.Epoch != nil {
+		// Read outside the lock: it may take a moment.
+		b.moveTo(b.config.Epoch())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if mark.epoch != b.epoch || mark.opened != b.opened || b.state == StateOpen {
+		return
+	}
 	if err != nil {
 		b.onFailure(err)
-		return err
+		return
 	}
-
 	b.onSuccess()
-	return nil
 }
 
 // Ready reports whether the breaker currently permits a request: always true
@@ -128,13 +175,13 @@ func (b *Breaker) Execute(fn func() error) error {
 // tripped breaker permanently Open once nothing ever calls Execute on it
 // again (#469).
 func (b *Breaker) Ready() bool {
-	return b.allowRequest()
+	_, admitted := b.Admit()
+	return admitted
 }
 
-func (b *Breaker) allowRequest() bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
+// allowLocked is the admission decision. An epoch that has moved on has
+// already closed the breaker (moveTo). Callers hold b.mu.
+func (b *Breaker) allowLocked() bool {
 	switch b.state {
 	case StateClosed:
 		return true
@@ -154,6 +201,23 @@ func (b *Breaker) allowRequest() bool {
 		return b.halfOpenAttempts < b.config.HalfOpenAttempts
 	}
 	return false
+}
+
+// moveTo closes the breaker when the epoch has moved on. An older reading that
+// arrives late is ignored: the epoch never goes back.
+func (b *Breaker) moveTo(epoch uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.epochSeen {
+		b.epoch, b.epochSeen = epoch, true
+		return false
+	}
+	if epoch <= b.epoch {
+		return false
+	}
+	b.epoch = epoch
+	b.onSuccess()
+	return true
 }
 
 func (b *Breaker) onSuccess() {
@@ -177,8 +241,7 @@ func (b *Breaker) onFailure(err error) {
 	}
 
 	if errors.Is(err, ErrRateLimit) {
-		b.state = StateOpen
-		b.resetJitter = b.newResetJitter()
+		b.open()
 		var rle *RateLimitError
 		if errors.As(err, &rle) {
 			b.rateLimitAfter = rle.After
@@ -192,14 +255,19 @@ func (b *Breaker) onFailure(err error) {
 	switch b.state {
 	case StateClosed:
 		if b.failures >= b.config.FailureThreshold {
-			b.state = StateOpen
-			b.resetJitter = b.newResetJitter()
+			b.open()
 		}
 	case StateHalfOpen:
-		b.state = StateOpen
+		b.open()
 		b.halfOpenAttempts++
-		b.resetJitter = b.newResetJitter()
 	}
+}
+
+// open opens the breaker. Calls that began before this no longer count.
+func (b *Breaker) open() {
+	b.state = StateOpen
+	b.opened++
+	b.resetJitter = b.newResetJitter()
 }
 
 // newResetJitter returns a random duration in [0, ResetTimeout/5) — up to 20%

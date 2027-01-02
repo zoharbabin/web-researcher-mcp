@@ -42,6 +42,15 @@ func tierSummary(name string, r *ScrapeResult, err error) string {
 // typed ErrNetwork ScrapeError that names the tiers tried. The caller's own
 // cancellation or deadline is returned unchanged, as the bare context error.
 func (p *Pipeline) withTotalDeadline(ctx context.Context, url string, fn func(context.Context) (*ScrapeResult, error)) (*ScrapeResult, error) {
+	// Before the cache: a page read earlier must not come back either.
+	if refusal := refuseFoundLink(ctx, url); refusal != nil {
+		return nil, refusal
+	}
+	// Work that starts on a public address stays public: whatever a tier or
+	// an extractor fetches on the way, it does not reach a listed host.
+	if !listedURL(url) {
+		ctx = withoutPrivateHosts(ctx)
+	}
 	total := p.config.TotalTimeout
 	sctx, cancel := context.WithTimeout(ctx, total)
 	defer cancel()

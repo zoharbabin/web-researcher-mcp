@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/audit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/auth"
@@ -55,6 +58,9 @@ func main() {
 		}
 	}
 
+	// Before anything opens a connection or reads the certificate store.
+	network := netenv.Init()
+
 	cfg, err := config.Load()
 	if err != nil {
 		// Decision (g): config validation is fatal only in HTTP mode (Port>0),
@@ -72,8 +78,22 @@ func main() {
 	}))
 	slog.SetDefault(logger)
 
+	// In the background: a slow proxy auto-config server must not delay the
+	// MCP handshake. The first request waits for it if it is still running.
+	go func() {
+		st := network.Status()
+		slog.Info("network settings", "proxy", st.Proxy, "extraCAFiles", st.ExtraCAFiles)
+	}()
+
 	for _, w := range cfg.Warnings {
 		slog.Warn("configuration notice", "msg", w)
+	}
+
+	// A bad entry stops the server: running without the list, or with half of
+	// it, would not be what the user asked for.
+	if err := scraper.SetPrivateHosts(cfg.AllowPrivateHosts); err != nil {
+		slog.Error("configuration error", "err", err)
+		os.Exit(1)
 	}
 
 	// ── Redis gate (#42): the ONE place distributed state is decided ──────────
@@ -248,7 +268,7 @@ func main() {
 				allowPrivate := cfg.AllowPrivateIPs
 				cookieCapturer = cookievault.NewCapturer(
 					cookievault.NewRodDriver(cfg.ChromePath).WithNoSandbox(cfg.ChromeNoSandbox).WithStore(browserStore(cfg)),
-					func(ctx context.Context, host string) error { return scraper.ValidateHost(ctx, host, allowPrivate) },
+					func(ctx context.Context, host string) error { return scraper.ValidateTarget(ctx, host, allowPrivate) },
 					cfg.MaxConcurrentCaptures, cfg.CookieCaptureTimeout).
 					WithProfiles(profileStore)
 				if cfg.Port == 0 {
@@ -279,6 +299,8 @@ func main() {
 	circuitDefaults := circuit.Config{
 		FailureThreshold: cfg.Circuit.FailureThreshold,
 		ResetTimeout:     cfg.Circuit.ResetTimeoutSecs,
+		// A VPN, proxy or certificate change forgets earlier failures.
+		Epoch: network.Generation,
 	}
 	searchBreaker := circuit.New(circuitDefaults)
 
@@ -465,6 +487,7 @@ func main() {
 			os.Exit(1)
 		}
 		searchProvider = search.NewRouter(allProviders, search.RouterConfig{
+			Epoch:             network.Generation,
 			Routing:           routingCfg,
 			Logger:            logger,
 			PatentProviders:   patentProviders,
@@ -490,6 +513,7 @@ func main() {
 		MaxBrowserConcurrency:   cfg.MaxBrowserConcurrency,         // separate, smaller pool for the slow browser tier (#472)
 		MaxConcurrencyPerTenant: cfg.MaxScrapeConcurrencyPerTenant, // per-tenant fair-share ceiling (#463)
 		AllowPrivateIPs:         cfg.AllowPrivateIPs,
+		IsolateBrowserScrapes:   cfg.Port > 0, // over HTTP, callers must not share cookies
 		AllowedDomains:          cfg.AllowedDomains,
 		ChromePath:              cfg.ChromePath,
 		ChromeNoSandbox:         cfg.ChromeNoSandbox,
@@ -684,6 +708,11 @@ func main() {
 	var healthProvider resources.HealthProvider
 	if router, ok := searchProvider.(*search.Router); ok {
 		healthProvider = routerHealth{router}
+	}
+	// Proxy and certificate paths belong to the machine's owner, so only the
+	// local server reports them.
+	if cfg.Port == 0 {
+		healthProvider = localHealth{healthProvider}
 	}
 
 	// Build the lens catalog snapshot for lenses://catalog (#197). The registry
@@ -907,6 +936,20 @@ func edgarUserAgent(contactEmail string) string {
 type routerHealth struct{ r *search.Router }
 
 func (h routerHealth) Health() any { return h.r.Health() }
+
+// localHealth adds the network settings in use to the health snapshot.
+type localHealth struct{ router resources.HealthProvider }
+
+func (h localHealth) Health() any {
+	body := map[string]any{"status": "healthy", "providers": []any{}}
+	if h.router != nil {
+		if b, err := json.Marshal(h.router.Health()); err == nil {
+			_ = json.Unmarshal(b, &body)
+		}
+	}
+	body["network"] = netenv.Default().Status()
+	return body
+}
 
 // httpHealth returns a server.HealthSnapshotter for the operator dashboard's
 // /dashboard/data endpoint, or nil when no multi-provider Router is configured

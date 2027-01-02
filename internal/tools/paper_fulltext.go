@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
 
@@ -67,7 +68,7 @@ func registerPaperFulltext(srv *mcp.Server, deps Dependencies) {
 			maxLength = paperFulltextMaxMaxLength
 		}
 
-		cacheKey := searchCacheKey("paper_fulltext", identifier, maxLength)
+		cacheKey := searchCacheKey("paper_fulltext", identifier, maxLength) + deps.Scraper.PolicyTag()
 		if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok {
 			recordToolCall(deps, "paper_fulltext", time.Since(start), nil, "", true)
 			auditToolCall(ctx, deps, "paper_fulltext", time.Since(start), nil, "")
@@ -96,6 +97,12 @@ func registerPaperFulltext(srv *mcp.Server, deps Dependencies) {
 			// upstream failure so it's visible rather than silently absorbed
 			// into a plain "direct-url" outcome.
 			auditToolCall(ctx, deps, "paper_fulltext", time.Since(start), fetchErr, errCode)
+		}
+
+		// The link came from a public index, so it may not lead to an internal site.
+		if scraper.LeadsToListedHost(identifier, scrapeURL) {
+			recordToolCall(deps, "paper_fulltext", time.Since(start), nil, "blocked", false)
+			return toolError("The paper's link points to an internal site, which paper_fulltext does not follow. To read it, pass that URL to scrape_page: " + scrapeURL), nil, nil
 		}
 
 		result, err := deps.Scraper.Scrape(ctx, scrapeURL, maxLength)

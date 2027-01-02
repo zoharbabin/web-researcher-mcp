@@ -38,7 +38,8 @@ internal/
 ├── tools/        # One file per tool, typed input structs, registered in registry.go; large-payload resource_link store (artifacts.go: research://artifact/{id})
 ├── search/       # Provider interface + adapters + Router (multi-provider fallback); structured-domain/synthesis/awesome-list/local/context capability interfaces; DOI enrichment: open-access (Unpaywall) + retraction status (Crossref Retraction Watch); custom/validated lenses
 ├── chrome/       # Which browser renders pages and how it can run here (sandbox, real user agent); shared by scraper + cookievault
-├── scraper/      # 5-tier pipeline by default (markdown → stealth → jina → HTML → browser/go-rod), optional paid Exa tier when EXA_API_KEY is set; SSRF-safe client; link verifier (liveness + Wayback archive)
+├── scraper/      # 5-tier pipeline by default (markdown → stealth → jina → HTML → browser/go-rod), optional paid Exa tier when EXA_API_KEY is set; SSRF-safe client; headless browsers send all traffic through a filtering loopback proxy (egress.go); link verifier (liveness + Wayback archive)
+├── netenv/       # Every outbound connection goes through it: OS + env CA trust, env/OS/PAC proxy, change detection. Use netenv.NewTransport or scraper.NewSSRFSafeClient, never a bare http.Client
 ├── documents/    # PDF, DOCX, PPTX extraction
 ├── cache/        # Cache interface + hybrid impl (memory L1 + optional Redis L2 + AES-encrypted disk L3)
 ├── persist/      # Generic TTL key/value Store (memory or AES-256-GCM disk) — backs token revocation + rate-quota durability

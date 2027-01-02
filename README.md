@@ -380,6 +380,9 @@ Swap in any provider from the [Configuration](#configuration) table by setting `
 
 **No API key required.** DuckDuckGo is the built-in zero-config fallback — install and go. To raise result quality and unlock image/news search, add **any one** of the providers below. They're all optional and interchangeable — pick whichever you already use or prefer; the server treats them equally.
 
+**Behind a corporate firewall or VPN?** Nothing to set up. Certificates, proxies and PAC files are read from your machine and re-read when they change. See [Corporate Networks](docs/DEPLOYMENT.md#corporate-networks).  
+To read an internal site such as a wiki, list it in `ALLOW_PRIVATE_HOSTS=wiki.corp.example`.
+
 ### Search providers
 
 Set `SEARCH_PROVIDER=<name>` and supply that provider's key. Every provider works with [search lenses](#search-lenses), and any of them can be combined for automatic failover (see [Search Providers](#search-providers)).
@@ -517,7 +520,7 @@ export SEARXNG_URL=http://localhost:8080
 ```bash
 export SEARCH_PROVIDER=degoog
 export DEGOOG_URL=http://localhost:4444
-export ALLOW_PRIVATE_IPS=true   # localhost; also lets fetch tools reach private networks
+export ALLOW_PRIVATE_HOSTS=localhost   # lets the server reach this host, and only this one
 ```
 
 **Single provider — Exa:**

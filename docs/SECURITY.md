@@ -18,6 +18,16 @@ Server-Side Request Forgery is the highest-severity risk for a scraping server.
 
 **Implementation:** Custom `DialContext` on `http.Transport` — see `internal/scraper/ssrf.go`.
 
+**Through a proxy:** when the machine has a proxy (`internal/netenv`), the proxy resolves and dials the target, so the server checks each request, including every redirect, before it hands it over. The name is first reduced to the form the proxy will read (Unicode look-alikes, trailing dots), then blocked hostnames, private addresses and non-canonical IPv4 forms are refused. Private IPs, single-label names and internal-suffix names are never proxied, so the dial-time guard covers them. Names in `NO_PROXY` connect directly too, under the same guard. On the proxied route the proxy resolves the name, so the proxy's own egress rules decide which addresses it may reach.
+
+**Certificates:** the OS store plus CA files named by the environment (see `docs/DEPLOYMENT.md`, Corporate Networks). Anyone who can set the server's environment can add a trusted CA or a proxy.
+
+**Browser tier:** Chromium dials on its own, so the headless browsers (page scrapes and signed-in profile scrapes) send everything, loopback included, to a proxy inside the server (`internal/scraper/egress.go`). It applies the same dial-time rules as the HTTP tiers, so the address is pinned and WebSockets are covered, and it follows the machine's proxy settings. Over HTTP every scrape gets a fresh browser context, which is destroyed when it ends, so callers share no cookies or cache. Over STDIO, where there is one user, scrapes share a context and its warm connections. A scrape that carries saved cookies always gets its own. If the filtering proxy cannot start, the browser tier is not used. Documents are also checked before they load, for `ALLOWED_DOMAINS` and a clear error, in frames that run in another process too. WebRTC may not go around the proxy. QUIC, popups, shared workers and page preloading (speculation rules, `<link rel="prerender">`) are off, and page scrapes cannot register service workers.
+
+- The proxy listens on `127.0.0.1` and needs a random password held in memory, so other local programs cannot use it.
+- For a site where the machine's proxy asks for a sign-in the server cannot do (NTLM, Kerberos), and that proxy is the first route the settings give for the site, the browser signs in to it by itself and sends everything through it, so the proxy's egress rules apply. Each request is also checked before it is sent, including those of workers and of frames in another process. A frame that cannot be given its checks is not run, and the page is not read. A WebSocket or a WebRTC connection cannot be checked that way, so on this route a WebSocket is given a dead-end route and never connects, and pages have no WebRTC. A service worker's requests are not checked with its page's either, so on this route none is registered, and one that a saved sign-in profile already holds is passed by and does not start. A request that the machine's settings send another way (`NO_PROXY`, a PAC rule) is not made. Only a sign-in asked for the page's own host and port counts (port 443 too for a plain `http://` address, which a browser may upgrade by itself; the page is then opened at its `https://` address), so a redirect to such a site does not move a page off the filtering proxy. Other sites keep going through the filtering proxy. The list of such sites is dropped when the network settings change.
+- The visible `site_login` window is driven by the user and connects by itself.
+
 **Cloud-proxy tiers:** The Jina and Exa tiers never dial the target themselves, so the dial-time guard cannot see it. Both call `guardCloudProxy` first and skip any non-public host, even when `ALLOW_PRIVATE_IPS=true`. The URL is never sent to the third party.
 
 **Internet Archive requests:** Save Page Now (`archive_source`) and the Wayback availability lookup (link verification) dial `web.archive.org`, so the dial-time guard cannot see the target either. Both call `scraper.GuardArchiveTarget` first and refuse internal targets, even when `ALLOW_PRIVATE_IPS=true`. Details: `internal/scraper/ssrf.go`.
@@ -42,7 +52,7 @@ The approach:
 | `0.0.0.0/8` | Current network |
 | `192.0.0.0/24` | IETF protocol assignments |
 | `192.0.2.0/24`, `198.51.100.0/24`, `203.0.113.0/24` | Documentation |
-| `198.18.0.0/15` | Benchmark testing |
+| `198.18.0.0/15` | Benchmark testing. Allowed for hostnames only when the network answers public names from this range (tunnel placeholder DNS). |
 | `224.0.0.0/4` | Multicast |
 | `240.0.0.0/4` | Reserved |
 | `::1/128` | IPv6 loopback |
@@ -71,8 +81,9 @@ Matched case-insensitively as an exact hostname or a dot-bounded suffix, so `svc
 - Max redirect depth: 10
 
 **Configuration:**
-- `ALLOW_PRIVATE_IPS=true` — Disable for local development only
-- `ALLOWED_DOMAINS=a.com,b.com` — Allowlist mode for enterprise
+- `ALLOW_PRIVATE_HOSTS=wiki.corp.example,*.intranet.example`: the named internal sites may resolve to private addresses. They open only to a request that starts on a listed host: a public page cannot lead there by redirect, frame, script or WebSocket. A listed page does not lend that reach to a public one: a redirect is judged by the hop before it, and in the browser a page that started on a listed host loads no public document, as a frame or as the page itself. Link-local and cloud metadata addresses stay refused, and listed hosts are never sent to Jina, Exa, BrandFetch or the Internet Archive. A tool opens a listed host only for a URL the caller gives: a link in a search result, a paper record or an archive's answer does not open one, unless the search engine is itself on a listed host and answered from a listed host (an answer its redirect brought from elsewhere is refused). List only names whose DNS you control. An entry that is not a host name, an IP or `*.domain` stops the server at startup
+- `ALLOW_PRIVATE_IPS=true`: opens every private address. For local development only
+- `ALLOWED_DOMAINS=a.com,b.com`: page scrapes read only these sites and their subdomains. Redirects, scripted navigation and frames that leave the list are refused, and the cloud extraction tiers (Jina, Exa) are off. The list covers the pages a scrape opens. Search providers and source APIs are chosen by their own settings, and a listed page still loads its own scripts and images
 
 ---
 
