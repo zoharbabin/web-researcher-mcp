@@ -19,6 +19,7 @@ import (
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/circuit"
 	"github.com/zoharbabin/web-researcher-mcp/internal/config"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 )
 
 // =============================================================================
@@ -3559,4 +3560,52 @@ func (t *rewriteTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	}
 	newReq.Header = req.Header
 	return t.inner.RoundTrip(newReq)
+}
+
+// Results from a search engine on a listed host may open internal sites. An
+// answer that the engine's redirect brought from a host outside the list does
+// not get that trust. Not parallel: it sets the listed hosts.
+func TestListedSearchHostDoesNotVouchForARedirect(t *testing.T) {
+	const answer = `{"results":[{"title":"Plan","url":"http://localhost/wiki/plan","content":"text","snippet":"text"}]}`
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer elsewhere.Close()
+	instance := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("q") == "moved" {
+			http.Redirect(w, r, elsewhere.URL+r.URL.RequestURI(), http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, answer)
+	}))
+	defer instance.Close()
+	if err := scraper.SetPrivateHosts([]string{"localhost"}); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = scraper.SetPrivateHosts(nil) }()
+
+	// The listed name for the instance. The host it redirects to is reached by
+	// its address, which is not on the list.
+	listed := strings.Replace(instance.URL, "127.0.0.1", "localhost", 1)
+	deps := func() Deps {
+		return Deps{HTTPClient: scraper.NewSSRFSafeClient(true), Breaker: circuit.New(circuit.Config{})}
+	}
+	for name, provider := range map[string]func(endpoint string) Provider{
+		"searxng": func(endpoint string) Provider { return NewSearXNGProvider(endpoint, "", nil, deps()) },
+		"degoog":  func(endpoint string) Provider { return NewDegoogProvider(endpoint, "", deps()) },
+	} {
+		if res, err := provider(listed).Web(context.Background(), WebSearchParams{Query: "stays"}); err != nil || len(res) != 1 {
+			t.Errorf("%s on a listed host: %d results, %v", name, len(res), err)
+		}
+		res, err := provider(listed).Web(context.Background(), WebSearchParams{Query: "moved"})
+		if err == nil || !strings.Contains(err.Error(), "ALLOW_PRIVATE_HOSTS") {
+			t.Errorf("%s: an answer from outside the list was accepted: %d results, %v", name, len(res), err)
+		}
+		// An instance that is not on the list may redirect as it likes.
+		if res, err := provider(instance.URL).Web(context.Background(), WebSearchParams{Query: "moved"}); err != nil || len(res) != 1 {
+			t.Errorf("%s on an unlisted host: %d results, %v", name, len(res), err)
+		}
+	}
 }

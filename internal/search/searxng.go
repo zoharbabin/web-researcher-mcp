@@ -3,6 +3,7 @@ package search
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -169,6 +170,9 @@ func (s *SearXNGProvider) doRequest(ctx context.Context, apiURL string) ([]byte,
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if answeredElsewhere(s.baseURL, resp) {
+		return nil, errors.New("searxng: the instance redirected the search to a host that is not in ALLOW_PRIVATE_HOSTS")
+	}
 
 	if resp.StatusCode == 429 {
 		return nil, fmt.Errorf("searxng: rate limited: %w", circuit.ErrRateLimit)

@@ -144,10 +144,10 @@ type pacScript struct {
 	vms  sync.Pool        // *pacVM
 	now  func() time.Time // the script's clock
 
-	mu       sync.Mutex
-	cache    map[string][]*url.URL
-	cachedAt time.Time  // when the cache was last emptied
-	lastGood []*url.URL // the latest answer that named a proxy
+	mu        sync.Mutex
+	cache     map[string][]*url.URL
+	cachedAt  time.Time // when the cache was last emptied
+	lastProxy *url.URL  // the first proxy of the latest answer that named one
 
 	// Name lookups of dnsResolve, kept as long as answers are: the script asks
 	// again for every URL of a host.
@@ -412,12 +412,17 @@ func (p *pacScript) proxiesFor(u *url.URL) []*url.URL {
 	if err != nil {
 		// Not the error's own text: a script's message can repeat the URL.
 		slog.Warn("proxy auto-config script failed", "reason", pacFailure(err))
-		return append([]*url.URL{}, p.lastGood...)
+		// The proxy alone, not that answer's whole list: a DIRECT in it was
+		// meant for another address.
+		if p.lastProxy == nil {
+			return []*url.URL{}
+		}
+		return []*url.URL{p.lastProxy}
 	}
 	out := parsePACResult(answer)
 	for _, proxy := range out {
 		if proxy != nil {
-			p.lastGood = out
+			p.lastProxy = proxy
 			break
 		}
 	}

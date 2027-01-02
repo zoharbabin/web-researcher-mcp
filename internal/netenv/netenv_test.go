@@ -722,6 +722,7 @@ func TestPACSlowFailureKeepsProxy(t *testing.T) {
 	p, err := compilePAC(`function FindProxyForURL(u, h) {
 		if (h === "bad.example") { while (true) {} }
 		if (h === "object.example") return {toString: function () { throw 1; }};
+		if (h === "either.example") return "DIRECT; PROXY corp:8080";
 		return "PROXY corp:8080";
 	}`)
 	if err != nil {
@@ -739,9 +740,12 @@ func TestPACSlowFailureKeepsProxy(t *testing.T) {
 	if d := time.Since(start); d > time.Second {
 		t.Errorf("an unrelated request waited %s", d)
 	}
+	// The latest answer that named a proxy put DIRECT first, for its own
+	// address. A failure for another address gets the proxy alone.
+	ask("either.example")
 	for _, got := range [][]*url.URL{<-slow, ask("object.example")} {
-		if len(got) == 0 || got[0] == nil || got[0].Host != "corp:8080" {
-			t.Errorf("a failed script did not keep the proxy: %v", got)
+		if len(got) != 1 || got[0] == nil || got[0].Host != "corp:8080" {
+			t.Errorf("a failed script did not keep the proxy alone: %v", got)
 		}
 	}
 }

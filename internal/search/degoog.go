@@ -202,6 +202,9 @@ func (d *DegoogProvider) search(ctx context.Context, q url.Values) (*degoogRespo
 		return nil, fmt.Errorf("degoog: request failed: %w", degoogTransportCause(err, d.host))
 	}
 	defer resp.Body.Close()
+	if answeredElsewhere(d.baseURL, resp) {
+		return nil, errors.New("degoog: the instance redirected the search to a host that is not in ALLOW_PRIVATE_HOSTS")
+	}
 
 	switch {
 	case resp.StatusCode == http.StatusUnauthorized:

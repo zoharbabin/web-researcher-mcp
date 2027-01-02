@@ -64,7 +64,10 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 	if !onProfileSite(rawURL, spec.Domain) {
 		return nil, validationError(rawURL, "browser", nil, "the saved sign-in is for "+spec.Domain+" only")
 	}
-	if err := validateURLHost(ctx, rawURL, p.config.AllowPrivateIPs); err != nil {
+	// Checked as it will be opened: on a proxy sign-in route asked for the
+	// site's https address, that address and its route.
+	_, opened := signInRoute(rawURL)
+	if err := validateURLHost(ctx, opened, p.config.AllowPrivateIPs); err != nil {
 		return nil, validationError(rawURL, "browser", err, "profile navigation blocked: "+err.Error())
 	}
 	if p.config.ChromePath == chromeDisabled {

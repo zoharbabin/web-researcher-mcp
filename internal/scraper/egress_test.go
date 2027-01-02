@@ -456,6 +456,18 @@ func TestSignInAfterAnUpgradeUsesTheHTTPSRoute(t *testing.T) {
 			t.Errorf("%s: the browser's route is %q, opening %q (%v)", asked, upstream, open, err)
 		}
 	}
+
+	// A saved sign-in's page is checked as it will be opened too. Here only
+	// the proxy can resolve the name, so a check of the plain address fails.
+	testDNS(t, func(string) (net.IP, time.Duration) { return net.ParseIP("93.184.216.34"), 10 * time.Second })
+	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
+	defer p.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	_, err := p.scrapeWithProfileOnce(ctx, "http://secure.test/docs", 5000, ProfileSpec{Domain: "secure.test"})
+	if err == nil || !strings.Contains(err.Error(), "browser tier disabled") {
+		t.Errorf("the saved sign-in's page was stopped before the browser: %v", err)
+	}
 }
 
 // Over HTTP the callers are different people: the cookies one scrape is given
