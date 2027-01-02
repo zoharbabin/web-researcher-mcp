@@ -77,7 +77,12 @@ type Breaker struct {
 	name             string
 	epoch            uint64
 	epochSeen        bool
+	opened           uint64 // how many times the breaker has opened
 }
+
+// Mark is where a call starts: the epoch, and how many times the breaker had
+// opened by then.
+type Mark struct{ epoch, opened uint64 }
 
 // WithName returns a copy of cfg with Name set — used at each provider's
 // construction site (e.g. circuit.New(deps.Circuit.WithName(name))) so a
@@ -115,26 +120,27 @@ func (b *Breaker) Execute(fn func() error) error {
 	return err
 }
 
-// Mark is the epoch a call starts in. Take it before the call and give it to
-// Record with the outcome.
-func (b *Breaker) Mark() uint64 {
+// Mark is where a call starts. Take it before the call and give it to Record
+// with the outcome.
+func (b *Breaker) Mark() Mark {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.epoch
+	return Mark{b.epoch, b.opened}
 }
 
 // Record counts the outcome of a call that began at mark. An outcome from
 // before the latest epoch change is dropped: it says nothing about the world
-// as it is now. So is one that arrives while the breaker is open: a call that
-// began earlier must not close it, or move its cooldown.
-func (b *Breaker) Record(mark uint64, err error) {
+// as it is now. So is one from before the breaker last opened: a call that
+// began earlier must not close it, move its cooldown, or decide the recovery
+// probe that follows.
+func (b *Breaker) Record(mark Mark, err error) {
 	if b.config.Epoch != nil {
 		// Read outside the lock: it may take a moment.
 		b.moveTo(b.config.Epoch())
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if mark != b.epoch || b.state == StateOpen {
+	if mark.epoch != b.epoch || mark.opened != b.opened || b.state == StateOpen {
 		return
 	}
 	if err != nil {
@@ -228,8 +234,7 @@ func (b *Breaker) onFailure(err error) {
 	}
 
 	if errors.Is(err, ErrRateLimit) {
-		b.state = StateOpen
-		b.resetJitter = b.newResetJitter()
+		b.open()
 		var rle *RateLimitError
 		if errors.As(err, &rle) {
 			b.rateLimitAfter = rle.After
@@ -243,14 +248,19 @@ func (b *Breaker) onFailure(err error) {
 	switch b.state {
 	case StateClosed:
 		if b.failures >= b.config.FailureThreshold {
-			b.state = StateOpen
-			b.resetJitter = b.newResetJitter()
+			b.open()
 		}
 	case StateHalfOpen:
-		b.state = StateOpen
+		b.open()
 		b.halfOpenAttempts++
-		b.resetJitter = b.newResetJitter()
 	}
+}
+
+// open opens the breaker. Calls that began before this no longer count.
+func (b *Breaker) open() {
+	b.state = StateOpen
+	b.opened++
+	b.resetJitter = b.newResetJitter()
 }
 
 // newResetJitter returns a random duration in [0, ResetTimeout/5) — up to 20%

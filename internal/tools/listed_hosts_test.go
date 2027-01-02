@@ -146,6 +146,35 @@ func TestExportLinkCheckSkipsListedHosts(t *testing.T) {
 	}
 }
 
+// The same holds for an audit of the session: its links on a listed host are
+// left unchecked, and its pages there are not read for a claim. A URL the
+// caller gives in the call itself is still checked.
+func TestSessionAuditSkipsListedHosts(t *testing.T) {
+	deps, page, hits := listedWiki(t)
+	out, res := callTool(t, deps, "sequential_search", map[string]any{
+		"searchStep": "start", "stepNumber": 1, "totalStepsEstimate": 2, "nextStepNeeded": true, "researchGoal": "x",
+	})
+	if res.IsError {
+		t.Fatalf("sequential_search: %v", res.Content)
+	}
+	id, _ := out["sessionId"].(string)
+	if _, res = callTool(t, deps, "web_search", map[string]any{"query": "vaccine", "sessionId": id}); res.IsError {
+		t.Fatalf("web_search: %v", res.Content)
+	}
+	if _, res = callTool(t, deps, "audit_bibliography", map[string]any{"sessionId": id}); res.IsError {
+		t.Fatalf("audit_bibliography: %v", res.Content)
+	}
+	if got := hits(); len(got) != 0 {
+		t.Errorf("the session audit sent the listed host %v", got)
+	}
+	if _, res = callTool(t, deps, "audit_bibliography", map[string]any{"entries": []map[string]any{{"url": page}}}); res.IsError {
+		t.Fatalf("audit_bibliography: %v", res.Content)
+	}
+	if got := hits(); len(got) == 0 {
+		t.Error("a listed URL the caller gave was not checked")
+	}
+}
+
 // The rule also holds on a connection left open by the caller's own request.
 func TestListedHostRuleHoldsOnAnOpenConnection(t *testing.T) {
 	deps, page, hits := listedWiki(t)

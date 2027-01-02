@@ -3,6 +3,7 @@ package circuit
 import (
 	"errors"
 	"testing"
+	"time"
 )
 
 func TestEpochChangeForgetsFailures(t *testing.T) {
@@ -71,5 +72,35 @@ func TestLateOutcomeLeavesAnOpenBreakerAlone(t *testing.T) {
 	b.mu.Unlock()
 	if after != 3600 {
 		t.Fatalf("a late failure changed the cooldown to %v", after)
+	}
+}
+
+// A call that began before the breaker opened ends while the recovery probe is
+// out. It neither closes the breaker nor reopens it: the probe decides.
+func TestLateOutcomeLeavesARecoveryProbeAlone(t *testing.T) {
+	t.Parallel()
+	for name, late := range map[string]error{"a late success": nil, "a late failure": errors.New("down")} {
+		b := New(Config{FailureThreshold: 1, ResetTimeout: 3600})
+		early := b.Mark()
+		b.Record(b.Mark(), errors.New("down"))
+		if b.State() != StateOpen {
+			t.Fatalf("%s: the failure should open the breaker", name)
+		}
+		// The cooldown is over: the next call is the recovery probe.
+		b.mu.Lock()
+		b.lastFailure = time.Now().Add(-2 * time.Hour)
+		b.mu.Unlock()
+		if !b.Ready() || b.State() != StateHalfOpen {
+			t.Fatalf("%s: the breaker should admit a recovery probe", name)
+		}
+		probe := b.Mark()
+		b.Record(early, late)
+		if got := b.State(); got != StateHalfOpen {
+			t.Errorf("%s decided the recovery: state %v", name, got)
+		}
+		b.Record(probe, nil)
+		if got := b.State(); got != StateClosed {
+			t.Errorf("%s: the probe's success did not close the breaker: state %v", name, got)
+		}
 	}
 }

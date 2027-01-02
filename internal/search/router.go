@@ -419,7 +419,7 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 			continue
 		}
 
-		var began uint64
+		var began circuit.Mark
 		if hasBrk {
 			began = breaker.Mark()
 		}
@@ -520,7 +520,7 @@ func (r *Router) Scholarly(ctx context.Context, params AcademicSearchParams) ([]
 			continue
 		}
 
-		var began uint64
+		var began circuit.Mark
 		if hasBrk {
 			began = breaker.Mark()
 		}
@@ -676,19 +676,20 @@ func (r *Router) isHealthy(name string) bool {
 	return breaker.Ready()
 }
 
-// mark is the breaker epoch a call to the provider starts in. Take it before
-// the call: an outcome that arrives after a network change is then dropped.
-func (r *Router) mark(name string) uint64 {
+// mark is where a call to the provider starts for its breaker. Take it before
+// the call: an outcome that arrives after a network change, or after the
+// breaker opened, is then dropped.
+func (r *Router) mark(name string) circuit.Mark {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if !ok {
-		return 0
+		return circuit.Mark{}
 	}
 	return breaker.Mark()
 }
 
-func (r *Router) recordSuccess(name string, began uint64) {
+func (r *Router) recordSuccess(name string, began circuit.Mark) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
@@ -700,7 +701,7 @@ func (r *Router) recordSuccess(name string, began uint64) {
 // recordFailure forwards the real provider error to the circuit breaker for
 // that provider. If err wraps circuit.ErrRateLimit, the breaker opens
 // immediately.
-func (r *Router) recordFailure(name string, began uint64, err error) {
+func (r *Router) recordFailure(name string, began circuit.Mark, err error) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
