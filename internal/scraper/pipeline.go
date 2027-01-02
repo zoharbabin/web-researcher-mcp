@@ -1214,7 +1214,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	if err := validateScrapeURL(rawURL); err != nil {
 		return nil
 	}
-	if !p.isDomainAllowed(rawURL) || !p.browserEnabled() {
+	if !p.isDomainAllowed(rawURL) || !p.browserEnabled() || refuseFoundLink(ctx, rawURL) != nil {
 		return nil
 	}
 	// Browser-tier slot, not the shared fast-tier one (#472) — this is a

@@ -3,6 +3,7 @@ package scraper
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -604,6 +605,14 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 			}
 		}
 		_ = p.ExtractLinks(context.Background(), "http://site.test"+path)
+	}
+	// A link found elsewhere does not open a listed page, in any way of reading it.
+	found := FoundElsewhere(context.Background())
+	if res, err := p.Scrape(found, wikiURL+"/home", 5000); res != nil || !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("a found link to the listed site: result %v, err %v", res, err)
+	}
+	if links := p.ExtractLinks(found, wikiURL+"/home"); links != nil {
+		t.Errorf("links from a found link to the listed site: %v", links)
 	}
 	time.Sleep(time.Second)
 	if n := internal.Load(); n != 0 {
