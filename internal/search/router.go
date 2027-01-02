@@ -86,6 +86,7 @@ type FallbackNotifier func(op Operation, from, to, reason string)
 // Dependencies maps in the tool layer, since each has at most one active
 // provider today and needs no fallback ladder.
 type Router struct {
+	breakerConfig       circuit.Config
 	mu                  sync.RWMutex
 	providers           map[string]Provider
 	breakers            map[string]*circuit.Breaker
@@ -123,6 +124,8 @@ var (
 
 // RouterConfig configures the Router.
 type RouterConfig struct {
+	// Epoch is circuit.Config.Epoch for every breaker the Router creates.
+	Epoch             func() uint64
 	Routing           RoutingConfig
 	Notifier          FallbackNotifier
 	Logger            *slog.Logger
@@ -148,8 +151,10 @@ var depthNumResults = map[string]int{
 // and keyed by their Name(). Each gets its own circuit breaker for isolation.
 func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	breakers := make(map[string]*circuit.Breaker, len(providers))
+	breakerConfig := routerBreakerConfig
+	breakerConfig.Epoch = cfg.Epoch
 	for name := range providers {
-		breakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		breakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	patentProviders := cfg.PatentProviders
@@ -158,7 +163,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 	patentBreakers := make(map[string]*circuit.Breaker, len(patentProviders))
 	for name := range patentProviders {
-		patentBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		patentBreakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	academicProviders := cfg.AcademicProviders
@@ -167,7 +172,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 	academicBreakers := make(map[string]*circuit.Breaker, len(academicProviders))
 	for name := range academicProviders {
-		academicBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+		academicBreakers[name] = circuit.New(breakerConfig.WithName(name))
 	}
 
 	logger := cfg.Logger
@@ -176,6 +181,7 @@ func NewRouter(providers map[string]Provider, cfg RouterConfig) *Router {
 	}
 
 	r := &Router{
+		breakerConfig:       breakerConfig,
 		providers:           providers,
 		breakers:            breakers,
 		patentProviders:     patentProviders,
@@ -442,7 +448,7 @@ func (r *Router) RegisterPatentProviders(providers map[string]PatentProvider) {
 	for name, p := range providers {
 		r.patentProviders[name] = p
 		if _, exists := r.patentBreakers[name]; !exists {
-			r.patentBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+			r.patentBreakers[name] = circuit.New(r.breakerConfig.WithName(name))
 		}
 	}
 }
@@ -539,7 +545,7 @@ func (r *Router) RegisterAcademicProviders(providers map[string]AcademicProvider
 	for name, p := range providers {
 		r.academicProviders[name] = p
 		if _, exists := r.academicBreakers[name]; !exists {
-			r.academicBreakers[name] = circuit.New(routerBreakerConfig.WithName(name))
+			r.academicBreakers[name] = circuit.New(r.breakerConfig.WithName(name))
 		}
 	}
 }

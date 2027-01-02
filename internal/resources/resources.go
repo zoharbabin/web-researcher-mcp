@@ -208,7 +208,7 @@ func registerDiagnostics(srv *mcp.Server, metricsCollector *metrics.Collector, h
 	srv.AddResource(&mcp.Resource{
 		URI:         "diagnostics://health",
 		Name:        "Provider Health",
-		Description: "Live health of routed search providers: an overall status (healthy/degraded/unhealthy) and each provider's circuit-breaker state. Complements stats://providers (which lists configured providers) with current availability. Empty when multi-provider routing is not enabled.",
+		Description: "Live health of routed search providers: an overall status (healthy/degraded/unhealthy) and each provider's circuit-breaker state. The local (single-user) server also reports the network settings in use: proxy, extra certificate files, and how often they changed. Complements stats://providers (which lists configured providers) with current availability. The provider list is empty when multi-provider routing is not enabled.",
 		MIMEType:    "application/json",
 	}, func(_ context.Context, _ *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 		var snapshot any

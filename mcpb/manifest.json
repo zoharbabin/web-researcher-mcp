@@ -48,7 +48,8 @@
         "XQUIK_API_KEY": "${user_config.XQUIK_API_KEY}",
         "MONID_API_KEY": "${user_config.MONID_API_KEY}",
         "DEGOOG_URL": "${user_config.DEGOOG_URL}",
-        "DEGOOG_API_KEY": "${user_config.DEGOOG_API_KEY}"
+        "DEGOOG_API_KEY": "${user_config.DEGOOG_API_KEY}",
+        "ALLOW_PRIVATE_HOSTS": "${user_config.ALLOW_PRIVATE_HOSTS}"
       }
     }
   },
@@ -96,7 +97,7 @@
     "DEGOOG_URL": {
       "type": "string",
       "title": "degoog URL",
-      "description": "Base URL of your own degoog instance (required when Search Provider is set to degoog). It must be a public address: a localhost or private address also needs ALLOW_PRIVATE_IPS=true, which this bundle does not set.",
+      "description": "Base URL of your own degoog instance (required when Search Provider is set to degoog). It must be a public address: a localhost or private address also needs its host listed under Internal Sites.",
       "required": false
     },
     "DEGOOG_API_KEY": {
@@ -105,6 +106,12 @@
       "description": "degoog search API key (only when your instance protects search routes)",
       "required": false,
       "sensitive": true
+    },
+    "ALLOW_PRIVATE_HOSTS": {
+      "type": "string",
+      "title": "Internal Sites",
+      "description": "Internal sites the assistant may read, such as a company wiki: wiki.corp.example, *.intranet.example. Leave empty to read public sites only",
+      "required": false
     }
   }
 }

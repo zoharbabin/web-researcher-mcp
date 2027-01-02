@@ -84,11 +84,12 @@ func TestScrapeBrowserNeverSavesDownloads(t *testing.T) {
 func TestDenyDownloadsTargetsContext(t *testing.T) {
 	skipIfNoChrome(t)
 	l := launcher.New().HeadlessNew(true).Set("no-sandbox")
-	defer l.Cleanup()
 	u, err := l.Launch()
 	if err != nil {
 		t.Fatalf("launch: %v", err)
 	}
+	// After a failed launch Cleanup would wait for a browser that never ran.
+	defer l.Cleanup()
 	b := rod.New().ControlURL(u)
 	if err := b.Connect(); err != nil {
 		t.Fatalf("connect: %v", err)

@@ -13,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/zoharbabin/web-researcher-mcp/internal/content"
+	"github.com/zoharbabin/web-researcher-mcp/internal/scraper"
 	"github.com/zoharbabin/web-researcher-mcp/internal/search"
 )
 
@@ -229,6 +230,8 @@ func emitClaimCoverageCandidates(ctx context.Context, deps Dependencies, candida
 		emitClaimCoverageResult(claimCoverageFor(ctx, deps, "", claim), claim, out, prov)
 		return
 	}
+	// The candidates come from a paper index, not from the caller.
+	ctx = scraper.FoundElsewhere(ctx)
 	if len(candidates) > maxClaimURLCandidateAttempts {
 		candidates = candidates[:maxClaimURLCandidateAttempts]
 	}
@@ -469,6 +472,7 @@ func verifyByURL(ctx context.Context, deps Dependencies, rawURL, claim string, o
 			fetchURL = rawURL
 		} else if st.ArchivedURL != "" {
 			fetchURL = st.ArchivedURL
+			ctx = scraper.FoundElsewhere(ctx)
 		}
 	} else {
 		out["exists"] = false

@@ -26,6 +26,9 @@ func NewSearXNGProvider(baseURL, basicAuth string, headers map[string]string, de
 
 func (s *SearXNGProvider) Name() string { return "searxng" }
 
+// Endpoint is the instance this provider asks.
+func (s *SearXNGProvider) Endpoint() string { return s.baseURL }
+
 func (s *SearXNGProvider) Web(ctx context.Context, params WebSearchParams) ([]SearchResult, error) {
 	q := url.Values{}
 	q.Set("q", buildQuery(params))

@@ -267,6 +267,7 @@ type auditEntryResult struct {
 	Title        string
 	DOI          string
 	URL          string
+	urlFound     bool                     // URL came from a paper index, not from the caller
 	Exists       *bool                    // nil = no existence check was possible
 	ExistChecked bool                     // true if an authoritative existence lookup ran (DOI→Crossref or title→academic)
 	Retraction   *search.RetractionStatus // nil = clean/unknown
@@ -458,6 +459,7 @@ func auditOneEntry(ctx context.Context, deps Dependencies, e content.BibEntry, r
 			if r.URL == "" {
 				if rec := lookupRecordByDOI(ctx, deps, r.DOI); rec != nil {
 					r.URL = bestClaimURL(rec, r.DOI)
+					r.urlFound = r.URL != ""
 				}
 			}
 			// Authoritative cross-registrar existence (#226, #432): consulted
@@ -544,6 +546,9 @@ func auditOneEntry(ctx context.Context, deps Dependencies, e content.BibEntry, r
 // hallucination. The reader judges direction from ClaimEvidence. Best-effort: a
 // missing scraper / unfetchable source yields source_unavailable, never an error.
 func auditClaimCoverage(ctx context.Context, deps Dependencies, r *auditEntryResult) {
+	if r.urlFound {
+		ctx = scraper.FoundElsewhere(ctx)
+	}
 	// Prefer the live URL; fall back to the Wayback snapshot when the link is dead.
 	// URL selection is caller-specific (corpus entry state), so it stays here; the
 	// fetch + lexical coverage is the shared claimCoverageFor (#195).
@@ -557,6 +562,7 @@ func auditClaimCoverage(ctx context.Context, deps Dependencies, r *auditEntryRes
 		fetchURL = r.URL
 	} else if r.ArchivedURL != "" {
 		fetchURL = r.ArchivedURL
+		ctx = scraper.FoundElsewhere(ctx)
 	} else if r.URL != "" && r.LinkLive == nil {
 		// No liveness verdict (verifier absent) — try the URL directly.
 		fetchURL = r.URL

@@ -64,6 +64,9 @@ func NewDegoogProvider(baseURL, apiKey string, deps Deps) *DegoogProvider {
 
 func (d *DegoogProvider) Name() string { return "degoog" }
 
+// Endpoint is the instance this provider asks.
+func (d *DegoogProvider) Endpoint() string { return d.baseURL }
+
 func (d *DegoogProvider) SupportedOperations() []Operation { return opsWebImagesNews }
 
 func (d *DegoogProvider) Web(ctx context.Context, params WebSearchParams) ([]SearchResult, error) {
@@ -354,7 +357,7 @@ func degoogTransportCause(err error, host string) error {
 		return err
 	}
 	if errors.Is(err, scraper.ErrSSRFBlocked) {
-		return errors.New("SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs ALLOW_PRIVATE_IPS=true, and cloud metadata and *.svc.cluster.local hosts are always blocked")
+		return errors.New("SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs its host listed in ALLOW_PRIVATE_HOSTS, and cloud metadata and *.svc.cluster.local hosts are always blocked")
 	}
 	var dnsErr *net.DNSError
 	if errors.As(err, &dnsErr) {

@@ -18,7 +18,7 @@ func (p *Pipeline) scrapeStealth(ctx context.Context, url string, maxLength int,
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 
-	client, err := clientWithCookies(ctx, newStealthClient(p.config.AllowPrivateIPs))
+	client, err := clientWithCookies(ctx, p.holdRedirects(newStealthClient(p.config.AllowPrivateIPs)))
 	if err != nil {
 		return nil, err
 	}
@@ -148,13 +148,7 @@ func (p *Pipeline) scrapeStealth(ctx context.Context, url string, maxLength int,
 }
 
 func newStealthClient(allowPrivateIPs bool) *http.Client {
-	// Build the DialContext first: when private IPs are disallowed, use the
-	// real SSRF-safe transport's dial function (IP validation before connect).
-	// A plain net.Dialer has no IP validation and must never be used here.
-	dialCtx := newSSRFSafeTransport(allowPrivateIPs).DialContext
-
-	transport := &http.Transport{
-		DialContext:           dialCtx,
+	transport := newSSRFSafeTransport(allowPrivateIPs, &http.Transport{
 		TLSHandshakeTimeout:   10 * time.Second,
 		ResponseHeaderTimeout: 15 * time.Second,
 		MaxIdleConns:          10,
@@ -164,7 +158,7 @@ func newStealthClient(allowPrivateIPs bool) *http.Client {
 			InsecureSkipVerify: false,
 		},
 		ForceAttemptHTTP2: true,
-	}
+	})
 
 	return &http.Client{
 		Transport: transport,
@@ -172,6 +166,9 @@ func newStealthClient(allowPrivateIPs bool) *http.Client {
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= maxRedirects {
 				return http.ErrUseLastResponse
+			}
+			if leadsInward(via[0].URL, req.URL, allowPrivateIPs) {
+				return ErrSSRFBlocked
 			}
 			applyBrowserHeaders(req)
 			return nil

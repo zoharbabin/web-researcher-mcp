@@ -928,7 +928,7 @@ func TestBrandResearchPortalResource(t *testing.T) {
 		Coverage:            brandCoverage{Colors: "none", Logos: "none", Typography: "none", ToneOfVoice: "none"},
 	}
 	if b, err := json.Marshal(withPortal); err == nil {
-		deps.Cache.Set(context.Background(), brandCacheKey("testco.com", "standard"), b, 24*time.Hour)
+		deps.Cache.Set(context.Background(), brandCacheKey("testco.com", "standard")+deps.Scraper.PolicyTag(), b, 24*time.Hour)
 	}
 
 	out, isErr := callBrandResearch(t, deps, map[string]any{
@@ -959,7 +959,7 @@ func TestBrandResearchPortalResource(t *testing.T) {
 		Coverage:   brandCoverage{Colors: "none", Logos: "none", Typography: "none", ToneOfVoice: "none"},
 	}
 	if b, err := json.Marshal(noPortal); err == nil {
-		deps.Cache.Set(context.Background(), brandCacheKey("noco.com", "standard"), b, 24*time.Hour)
+		deps.Cache.Set(context.Background(), brandCacheKey("noco.com", "standard")+deps.Scraper.PolicyTag(), b, 24*time.Hour)
 	}
 	out2, isErr2 := callBrandResearch(t, deps, map[string]any{
 		"url":   "https://noco.com",
@@ -1001,7 +1001,7 @@ func TestBrandResearchSuggestionOnQuickDepth(t *testing.T) {
 		Coverage:   brandCoverage{Colors: "none", Logos: "none", Typography: "none", ToneOfVoice: "none"},
 	}
 	if b, err := json.Marshal(quickResult); err == nil {
-		deps.Cache.Set(context.Background(), brandCacheKey("quickco.com", "quick"), b, 24*time.Hour)
+		deps.Cache.Set(context.Background(), brandCacheKey("quickco.com", "quick")+deps.Scraper.PolicyTag(), b, 24*time.Hour)
 	}
 
 	out, isErr := callBrandResearch(t, deps, map[string]any{

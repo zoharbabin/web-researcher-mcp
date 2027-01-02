@@ -213,7 +213,14 @@ func registerSearchAndScrape(srv *mcp.Server, deps Dependencies) {
 		}
 
 		candidates := scrapeCandidates(searchResults, numResults+refillExtra)
-		results, replaced := scrapeWithRefill(ctx, deps, candidates, numResults, maxLenPerSource)
+		// What a public search engine returns may not lead into an internal
+		// site (ALLOW_PRIVATE_HOSTS). A search engine on a listed host may: that
+		// is how an internal site is searched.
+		scrapeCtx := ctx
+		if !searchOnListedHost(provider) {
+			scrapeCtx = scraper.FoundElsewhere(ctx)
+		}
+		results, replaced := scrapeWithRefill(scrapeCtx, deps, candidates, numResults, maxLenPerSource)
 		sources, combinedParts, scraped, sparseSources, structuredFailures := buildSourcesStructured(results, input.Query, input.Claim, filterByQuery)
 		combined, includedLens := assembleCombined(combinedParts, deduplicate, totalMaxLen)
 		dominanceWarning := lowQualityDominanceWarning(sources, includedLens, 0.4)
@@ -367,6 +374,13 @@ func scrapeCandidates(results []search.SearchResult, limit int) []search.SearchR
 		out = append(out, r)
 	}
 	return out
+}
+
+// searchOnListedHost reports a search provider the operator runs on a host in
+// ALLOW_PRIVATE_HOSTS, such as a self-hosted SearXNG or degoog.
+func searchOnListedHost(p search.Provider) bool {
+	hosted, ok := p.(interface{ Endpoint() string })
+	return ok && scraper.ListedURL(hosted.Endpoint())
 }
 
 // scrapeWithRefill scrapes the first n candidates in parallel. If some are

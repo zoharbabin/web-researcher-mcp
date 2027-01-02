@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -43,6 +44,17 @@ const (
 // main-frame hop is checked, so the profile never leaves its own site or
 // reaches a private address. The caller repacks spec.Dir afterwards.
 func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLength int, spec ProfileSpec) (*ScrapeResult, error) {
+	before := signInProxy(rawURL)
+	result, err := p.scrapeWithProfileOnce(ctx, rawURL, maxLength, spec)
+	// As in scrapeBrowser: a site whose proxy wants a sign-in from the browser
+	// gets a second try that way.
+	if err != nil && ctx.Err() == nil && before == "" && signInProxy(rawURL) != "" {
+		return p.scrapeWithProfileOnce(ctx, rawURL, maxLength, spec)
+	}
+	return result, err
+}
+
+func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, maxLength int, spec ProfileSpec) (*ScrapeResult, error) {
 	if err := validateScrapeURL(rawURL); err != nil {
 		return nil, validationError(rawURL, "", err, err.Error())
 	}
@@ -77,7 +89,20 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	if bin == "" {
 		bin = cookievault.ResolveBrowser(p.config.ChromePath, p.config.BrowserStore)
 	}
-	pb, err := cookievault.LaunchBrowser(cookievault.BrowserLaunch{Bin: bin, Dir: spec.Dir, Headless: true, NoSandbox: p.config.ChromeNoSandbox})
+	launch := cookievault.BrowserLaunch{Bin: bin, Dir: spec.Dir, Headless: true, NoSandbox: p.config.ChromeNoSandbox}
+	if !listedURL(rawURL) {
+		ctx = withoutPrivateHosts(ctx)
+	}
+	via, upstream, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
+	if err != nil {
+		return nil, browserError(rawURL, err, "the browser's filtering proxy could not start")
+	}
+	if via != nil {
+		launch.ProxyServer = via.server()
+	} else {
+		launch.ProxyServer = upstream
+	}
+	pb, err := cookievault.LaunchBrowser(launch)
 	if err != nil {
 		return nil, browserError(rawURL, err, "could not start the browser for the saved sign-in")
 	}
@@ -90,11 +115,12 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	}
 	defer func() { _ = page.Close() }()
 
-	// Every request is checked. Pages (documents) must stay on the profile's
-	// site and resolve to public addresses. Other requests (scripts, images,
-	// XHR) may go to any site that resolves to a public address, so the signed-in
-	// page cannot reach internal hosts.
+	// Pages (documents) must stay on the profile's site and on the allowlist.
+	// Other requests (scripts, images, XHR) may go to any site. Which addresses
+	// a request may reach is the filtering proxy's call, or this check's when
+	// the browser connects by itself.
 	var offSite atomic.Pointer[string]
+	var offList atomic.Bool
 	var hostVerdicts sync.Map // host -> public (bool)
 	public := func(host string) bool {
 		if host == "" {
@@ -103,32 +129,42 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 		if v, ok := hostVerdicts.Load(host); ok {
 			return v.(bool)
 		}
-		ok := ValidateHost(ctx, host, p.config.AllowPrivateIPs) == nil
+		ok := validateTarget(ctx, host, p.config.AllowPrivateIPs) == nil
 		hostVerdicts.Store(host, ok)
 		return ok
 	}
-	router := page.HijackRequests()
-	if err := router.Add("*", "", func(h *rod.Hijack) {
-		u := h.Request.URL()
+	allow := func(u *url.URL, isDoc bool) bool {
 		if u == nil {
-			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-			return
+			return false
 		}
 		host := u.Hostname()
-		isDoc := h.Request.Type() == proto.NetworkResourceTypeDocument
+		if isDoc && (u.Scheme == "http" || u.Scheme == "https") && !p.isDomainAllowed(u.String()) {
+			offList.Store(true)
+			return false
+		}
 		if blockProfileRequest(isDoc, u.String(), host, spec.Domain, public) {
 			if isDoc && !onProfileSite(u.String(), spec.Domain) {
 				offSite.CompareAndSwap(nil, &host)
 			}
-			h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-			return
+			return false
 		}
-		h.ContinueRequest(&proto.FetchContinueRequest{})
-	}); err != nil {
+		return true
+	}
+	stop, err := interceptRequests(page, via, allow)
+	if err != nil {
 		return nil, browserError(rawURL, err, "could not guard navigation")
 	}
-	go router.Run()
-	defer func() { _ = router.Stop() }()
+	defer stop()
+	var left atomic.Bool
+	if via == nil {
+		stopWatch, err := guardWithoutFilter(page, &left, allow, func(host string) bool {
+			return errors.Is(validateTarget(ctx, host, p.config.AllowPrivateIPs), ErrSSRFBlocked)
+		})
+		if err != nil {
+			return nil, browserError(rawURL, err, "could not guard navigation")
+		}
+		defer stopWatch()
+	}
 
 	var mainStatus int
 	var gotStatus bool
@@ -142,12 +178,18 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 		func(e *proto.PageFrameNavigated) bool { return e.Frame.ID == page.FrameID },
 	)
 	if err := page.Navigate(rawURL); err != nil {
+		if offList.Load() {
+			return nil, offListError(rawURL, "browser")
+		}
 		if host := offSite.Load(); host != nil {
 			return nil, offSiteError(rawURL, *host)
 		}
 		return nil, networkError(rawURL, "browser", fmt.Errorf("navigation failed: %w", err))
 	}
 	waitNav()
+	if offList.Load() {
+		return nil, offListError(rawURL, "browser")
+	}
 	if host := offSite.Load(); host != nil {
 		return nil, offSiteError(rawURL, *host)
 	}
@@ -160,6 +202,9 @@ func (p *Pipeline) scrapeWithProfile(ctx context.Context, rawURL string, maxLeng
 	loadCancel()
 
 	text, err := stableContent(ctx, page, rawURL)
+	if left.Load() {
+		return nil, ssrfRefusal(rawURL)
+	}
 	if err != nil {
 		return nil, err
 	}

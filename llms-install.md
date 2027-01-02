@@ -134,4 +134,4 @@ The assistant should invoke `news_search` and return results with real, clickabl
 - **"invalid API key"** — Verify your Google API key is enabled for Custom Search API
 - **No results** — Check that your Search Engine ID (cx) is configured to search the entire web
 - **Timeout errors** — Each scrape tier has its own bounded timeout (a few seconds up to ~30s for browser rendering); slow or JavaScript-heavy sites may hit these and fall through to the next tier
-- **Scraping private/internal URLs** — By default the server blocks private IP ranges (SSRF protection). Set `ALLOW_PRIVATE_IPS=true` to permit internal network URLs
+- **Scraping private/internal URLs** — By default the server blocks private IP ranges (SSRF protection). To read an internal site, list it: `ALLOW_PRIVATE_HOSTS=wiki.corp.example,*.intranet.example`. `ALLOW_PRIVATE_IPS=true` opens every private address and is for local development only

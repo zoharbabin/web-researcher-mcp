@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -288,15 +289,27 @@ func classifyLinkError(err error) string {
 		return LinkFailureOther
 	case errors.Is(err, context.DeadlineExceeded), isTimeout(err):
 		return LinkFailureTimeout
-	case errors.Is(err, syscall.ECONNREFUSED):
+	case errors.Is(err, syscall.ECONNREFUSED), isWinsock(err, wsaConnRefused):
 		return LinkFailureConnectionRefused
-	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE),
+	case errors.Is(err, syscall.ECONNRESET), errors.Is(err, syscall.EPIPE), isWinsock(err, wsaConnReset),
 		errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
 		return LinkFailureConnectionReset
 	case errors.As(err, &certErr), errors.As(err, &hostErr), errors.As(err, &tlsRecErr):
 		return LinkFailureTLS
 	}
 	return LinkFailureOther
+}
+
+// Windows reports its own socket codes, which errors.Is does not match to the
+// POSIX names above.
+const (
+	wsaConnReset   = syscall.Errno(10054)
+	wsaConnRefused = syscall.Errno(10061)
+)
+
+func isWinsock(err error, code syscall.Errno) bool {
+	var errno syscall.Errno
+	return runtime.GOOS == "windows" && errors.As(err, &errno) && errno == code
 }
 
 func isTimeout(err error) bool {

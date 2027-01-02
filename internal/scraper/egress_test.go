@@ -1,0 +1,710 @@
+package scraper
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/zoharbabin/web-researcher-mcp/internal/cookievault"
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+)
+
+var longArticle = "<article>" + strings.Repeat("<p>ordinary public text for the reader to extract.</p>", 10) + "</article>"
+
+// The page is on a listed host; the server it reaches out to is not listed. The
+// proxy is the only thing that sees a WebSocket.
+func TestBrowserWebSocketsAndSubresourcesStayPublic(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	var hits atomic.Int32
+	victim := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer victim.Close()
+
+	var listedSocket atomic.Bool
+	var script string
+	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/ok" {
+			listedSocket.Store(strings.EqualFold(r.Header.Get("Upgrade"), "websocket"))
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+longArticle+script+"</body></html>")
+	}))
+	defer page.Close()
+	pageURL := strings.Replace(page.URL, "127.0.0.1", "localhost", 1)
+	script = `<script>new WebSocket("` + strings.Replace(victim.URL, "http", "ws", 1) + `/socket");
+		new WebSocket("` + strings.Replace(pageURL, "http", "ws", 1) + `/ok");
+		fetch("` + victim.URL + `/fetch",{mode:"no-cors"}).catch(function(){});</script>
+		<img src="` + victim.URL + `/img"><iframe src="` + victim.URL + `/frame"></iframe>`
+
+	listPrivate(t, "localhost")
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{})
+	defer p.Close()
+	if res, err := p.scrapeBrowser(context.Background(), pageURL, 5000, false); err != nil || res == nil {
+		t.Fatalf("listed page: %v", err)
+	}
+	time.Sleep(time.Second)
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the unlisted server got %d requests", n)
+	}
+	if !listedSocket.Load() {
+		t.Error("the WebSocket to the listed host did not get through")
+	}
+
+	// The signed-in profile browser sits behind the same proxy.
+	listedSocket.Store(false)
+	res, err := p.ScrapeWithProfile(context.Background(), pageURL, 5000, ProfileSpec{Dir: t.TempDir(), Domain: "localhost"})
+	if err != nil || res == nil {
+		t.Fatalf("profile: %v", err)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("profile: the unlisted server got %d requests", n)
+	}
+	if !listedSocket.Load() {
+		t.Error("profile: the WebSocket to the listed host did not get through")
+	}
+}
+
+// An upstream proxy that wants a Basic sign-in gets it from the server, which
+// the browser could not do by itself. That holds for the cookie context too.
+func TestBrowserSignsInThroughTheServer(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	want := "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:s3cret"))
+	var served atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Proxy-Authorization") != want {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="corp"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		served.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+longArticle+"</body></html>")
+	}))
+	defer upstream.Close()
+	withUser := strings.Replace(upstream.URL, "http://", "http://alice:s3cret@", 1)
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" {
+			return withUser
+		}
+		return ""
+	}})
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{})
+	defer p.Close()
+
+	for name, ctx := range map[string]context.Context{
+		"plain":   context.Background(),
+		"cookies": WithCookies(context.Background(), []cookievault.Cookie{hostOnly("sid", "probe", "site.test")}),
+	} {
+		res, err := p.scrapeBrowser(ctx, "http://site.test/", 5000, false)
+		if err != nil || res == nil || !strings.Contains(res.Content, "ordinary public text") {
+			t.Errorf("%s: %v %+v", name, err, res)
+		}
+	}
+	if served.Load() == 0 {
+		t.Error("nothing went through the upstream proxy")
+	}
+}
+
+func TestEgressProxyNeedsItsPassword(t *testing.T) {
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { hits.Add(1) }))
+	defer srv.Close()
+	e, err := egressFor(egressPolicy{allowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, user := range []*url.Userinfo{nil, url.UserPassword(egressUser, "guess")} {
+		client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: e.addr, User: user})}}
+		req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, srv.URL, nil)
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusProxyAuthRequired {
+			t.Errorf("status %d without the password", res.StatusCode)
+		}
+	}
+	if hits.Load() != 0 {
+		t.Error("a request got through without the password")
+	}
+	if e.ownsChallenge("http://evil.example:80") {
+		t.Error("the password would be given to another origin")
+	}
+}
+
+func TestEgressProxyRefusesPrivateTunnels(t *testing.T) {
+	var mu sync.Mutex
+	accepted := 0
+	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			mu.Lock()
+			accepted++
+			mu.Unlock()
+			_ = c.Close()
+		}
+	}()
+	e, err := egressFor(egressPolicy{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{ln.Addr().String(), "169.254.169.254:80", "metadata.google.internal:443"} {
+		conn, err := (&net.Dialer{}).DialContext(context.Background(), "tcp", e.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		auth := base64.StdEncoding.EncodeToString([]byte(egressUser + ":" + e.password))
+		_, _ = io.WriteString(conn, "CONNECT "+target+" HTTP/1.1\r\nHost: "+target+"\r\nProxy-Authorization: Basic "+auth+"\r\n\r\n")
+		buf := make([]byte, 64)
+		n, _ := conn.Read(buf)
+		_ = conn.Close()
+		if !strings.Contains(string(buf[:n]), "403") {
+			t.Errorf("CONNECT %s answered %q", target, buf[:n])
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if accepted != 0 {
+		t.Errorf("the private listener got %d connections", accepted)
+	}
+}
+
+// A proxy sign-in the server cannot do is left to the browser, for the site
+// that met it and until the network settings change.
+func TestUnanswerableProxySignInGoesNative(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Proxy-Authenticate", "Negotiate")
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer upstream.Close()
+	proxyURL := upstream.URL
+	var mu sync.Mutex
+	now := time.Now()
+	useNetwork(t, netenv.Options{
+		Getenv: func(k string) string {
+			mu.Lock()
+			defer mu.Unlock()
+			if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+				return proxyURL
+			}
+			return ""
+		},
+		Now: func() time.Time { mu.Lock(); defer mu.Unlock(); return now },
+	})
+	e := &egressProxy{password: "x", transport: newSSRFSafeTransport(false, &http.Transport{})}
+	for _, method := range []string{http.MethodConnect, http.MethodGet} {
+		signIns = &signInSites{}
+		req := httptest.NewRequestWithContext(context.Background(), method, "http://site.test/", nil)
+		if method == http.MethodConnect {
+			req = httptest.NewRequestWithContext(context.Background(), method, "//site.test:443", nil)
+			req.Host = "site.test:443"
+		}
+		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if got := signIns.proxyFor("site.test"); rec.Code != http.StatusBadGateway || got != upstream.URL {
+			t.Errorf("%s: status %d, browser signs in to %q, want %q", method, rec.Code, got, upstream.URL)
+		}
+		if got := signIns.proxyFor("other.test"); got != "" {
+			t.Errorf("%s: a site that met no sign-in is treated as one that did (%q)", method, got)
+		}
+	}
+	mu.Lock()
+	proxyURL, now = "", now.Add(time.Minute)
+	mu.Unlock()
+	netenv.Default().RootCAs() // any read notices the change
+	if got := signIns.proxyFor("site.test"); got != "" {
+		t.Errorf("still signing in to %q after the settings changed", got)
+	}
+}
+
+// The browser that signs in by itself talks to that proxy and to nothing else,
+// and only for the site that needs it.
+func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	var direct atomic.Int32
+	victim := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { direct.Add(1) }))
+	defer victim.Close()
+	page := "<html><body>" + longArticle + `<script>new WebSocket("ws://socket.test/live");</script><img src="` + victim.URL + `/img"></body></html>`
+	// A WebSocket cannot be stopped one by one on this route, so a page that
+	// opens one to a private address is not read at all.
+	inward := "<html><body>" + longArticle + `<script>new WebSocket("` + strings.Replace(victim.URL, "http", "ws", 1) + `/socket");</script></body></html>`
+
+	// The proxy wants a sign-in for one site. It lets the second plain request
+	// in, as it would a browser that signed in, and never opens a tunnel.
+	var refused, tunnels atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodConnect:
+			tunnels.Add(1)
+		case !strings.HasPrefix(r.Host, "signin.test") || refused.Add(1) > 1:
+			w.Header().Set("Content-Type", "text/html")
+			if r.URL.Path == "/inward" {
+				_, _ = io.WriteString(w, inward)
+				return
+			}
+			_, _ = io.WriteString(w, page)
+			return
+		}
+		w.Header().Set("Proxy-Authenticate", "Negotiate")
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+			return upstream.URL
+		}
+		return ""
+	}})
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{})
+	defer p.Close()
+
+	res, err := p.scrapeBrowser(context.Background(), "http://signin.test/", 5000, false)
+	if err != nil || res == nil || !strings.Contains(res.Content, "ordinary public text") {
+		t.Fatalf("the site behind the sign-in: %v", err)
+	}
+	time.Sleep(time.Second)
+	if n := direct.Load(); n != 0 {
+		t.Errorf("the page reached a private server %d times", n)
+	}
+	if tunnels.Load() < 2 { // one from the server's own check, one for the WebSocket
+		t.Errorf("the WebSocket did not go to the proxy (%d tunnels asked for)", tunnels.Load())
+	}
+
+	if _, err := p.scrapeBrowser(context.Background(), "http://signin.test/inward", 5000, false); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("a page with a WebSocket to a private address: got %v, want a refusal", err)
+	}
+	if n := direct.Load(); n != 0 {
+		t.Errorf("the WebSocket reached a private server %d times", n)
+	}
+
+	// Another site is not affected: it still goes through the filtering proxy.
+	if got := signIns.proxyFor("other.test"); got != "" {
+		t.Fatalf("other.test is treated as a sign-in site (%q)", got)
+	}
+	if res, err := p.scrapeBrowser(context.Background(), "http://other.test/", 5000, false); err != nil || res == nil {
+		t.Fatalf("another site: %v", err)
+	}
+	time.Sleep(time.Second)
+	if n := direct.Load(); n != 0 {
+		t.Errorf("a page on another site reached a private server %d times", n)
+	}
+}
+
+// Over HTTP the callers are different people: the cookies one scrape is given
+// must not ride on the next.
+func TestIsolatedBrowserScrapesShareNoCookies(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	var second atomic.Value
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/login":
+			http.SetCookie(w, &http.Cookie{Name: "sid", Value: "first-caller"})
+		case "/me":
+			second.Store(r.Header.Get("Cookie"))
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+longArticle+"</body></html>")
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" {
+			return upstream.URL
+		}
+		return ""
+	}})
+	for _, isolate := range []bool{false, true} {
+		second.Store("")
+		resetPool(t)
+		p := NewPipeline(PipelineConfig{IsolateBrowserScrapes: isolate})
+		for _, path := range []string{"/login", "/me"} {
+			if _, err := p.scrapeBrowser(context.Background(), "http://site.test"+path, 5000, false); err != nil {
+				t.Fatalf("isolate=%v %s: %v", isolate, path, err)
+			}
+		}
+		p.Close()
+		got := second.Load().(string)
+		if isolate && got != "" {
+			t.Errorf("the second scrape sent the first one's cookie: %q", got)
+		}
+		if !isolate && got == "" {
+			t.Error("control: the shared context kept no cookie, so this test proves nothing")
+		}
+	}
+}
+
+// A public page may not reach a listed internal site, by any door.
+func TestPublicPagesCannotReachListedHosts(t *testing.T) {
+	var internal atomic.Int32
+	wiki := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Logf("listed site got %s %s upgrade=%q", r.Method, r.URL.Path, r.Header.Get("Upgrade"))
+		internal.Add(1)
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+strings.Repeat("<p>internal wiki secret text here</p>", 10)+"</body></html>")
+	}))
+	defer wiki.Close()
+	wikiURL := strings.Replace(wiki.URL, "127.0.0.1", "localhost", 1)
+
+	// The public site, which only the proxy can reach.
+	pages := map[string]string{
+		"/script": longArticle + `<script>new WebSocket("` + strings.Replace(wikiURL, "http", "ws", 1) + `/s");
+			fetch("` + wikiURL + `/f",{mode:"no-cors"}).catch(function(){});</script><img src="` + wikiURL + `/i">`,
+		"/frame": `<iframe src="` + wikiURL + `/frame"></iframe>`,
+		"/leave": longArticle + `<script>location.href = "` + wikiURL + `/js"</script>`,
+		// A listed name that only the proxy can resolve.
+		"/script-far": longArticle + `<script>fetch("http://wiki.corp.invalid/f",{method:"POST",mode:"no-cors"}).catch(function(){});</script><iframe src="http://wiki.corp.invalid/i"></iframe>`,
+		"/leave-far":  longArticle + `<script>location.href = "http://wiki.corp.invalid/js"</script>`,
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		switch {
+		case r.Host == "wiki.corp.invalid":
+			internal.Add(1)
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, "<html><body>"+strings.Repeat("<p>internal wiki secret text here</p>", 10)+"</body></html>")
+			return
+		case r.URL.Path == "/redirect":
+			http.Redirect(w, r, wikiURL+"/r", http.StatusFound)
+			return
+		case r.URL.Path == "/redirect-far":
+			http.Redirect(w, r, "http://wiki.corp.invalid/r", http.StatusFound)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><body>"+pages[r.URL.Path]+"</body></html>")
+	}))
+	defer proxy.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" {
+			return proxy.URL
+		}
+		return ""
+	}})
+	listPrivate(t, "localhost", "wiki.corp.invalid")
+	resetPool(t)
+	config := PipelineConfig{}
+	if !chromeAvailable() {
+		config.ChromePath = chromeDisabled
+	}
+	p := NewPipeline(config)
+	defer p.Close()
+
+	for _, path := range []string{"/redirect", "/script", "/frame", "/leave", "/redirect-far", "/script-far", "/leave-far"} {
+		for _, raw := range []bool{false, true} {
+			var res *ScrapeResult
+			if raw {
+				res, _ = p.ScrapeRaw(context.Background(), "http://site.test"+path, 5000)
+			} else {
+				res, _ = p.Scrape(context.Background(), "http://site.test"+path, 5000)
+			}
+			if res != nil && strings.Contains(res.Content, "internal wiki secret") {
+				t.Errorf("%s raw=%v: a public page delivered internal content", path, raw)
+			}
+		}
+		_ = p.ExtractLinks(context.Background(), "http://site.test"+path)
+	}
+	time.Sleep(time.Second)
+	if n := internal.Load(); n != 0 {
+		t.Errorf("the listed site got %d requests from public pages", n)
+	}
+	// Started on the listed host itself, it opens.
+	res, err := p.Scrape(context.Background(), wikiURL+"/home", 5000)
+	if err != nil || !strings.Contains(res.Content, "internal wiki secret") {
+		t.Fatalf("the listed site itself: %v", err)
+	}
+}
+
+// A website's own 407 must not switch the filtering proxy off.
+func TestWebsite407DoesNotGoNative(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Proxy-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer site.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect { // the proxy itself asks for nothing
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Proxy-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer upstream.Close()
+	for name, setup := range map[string]struct{ proxy, target string }{
+		"direct":          {"", site.URL},
+		"through a proxy": {upstream.URL, "http://site.test/x"},
+	} {
+		useNetwork(t, netenv.Options{Getenv: func(k string) string {
+			if k == "HTTP_PROXY" {
+				return setup.proxy
+			}
+			return ""
+		}})
+		signIns = &signInSites{}
+		e := &egressProxy{password: "x", policy: egressPolicy{allowPrivate: true}, transport: newSSRFSafeTransport(true, &http.Transport{})}
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, setup.target, nil)
+		req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
+		rec := httptest.NewRecorder()
+		e.ServeHTTP(rec, req)
+		if got := signIns.proxyFor("site.test"); rec.Code != http.StatusBadGateway || got != "" {
+			t.Errorf("%s: status %d, treated as a proxy sign-in (%q)", name, rec.Code, got)
+		}
+	}
+}
+
+// The browser must not guess a character set for a page that names its own.
+func TestEgressProxyAddsNoContentType(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header()["Content-Type"] = nil
+		_, _ = w.Write([]byte(`<html><head><meta charset="iso-8859-1"></head><body>caf\xe9</body></html>`))
+	}))
+	defer site.Close()
+	e, err := egressFor(egressPolicy{allowPrivate: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(&url.URL{Scheme: "http", Host: e.addr, User: url.UserPassword(egressUser, e.password)})}}
+	req, _ := http.NewRequestWithContext(context.Background(), http.MethodGet, site.URL, nil)
+	res, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if got := res.Header.Get("Content-Type"); got != "" {
+		t.Errorf("the proxy added Content-Type %q", got)
+	}
+}
+
+func TestLinksIntoListedHostsAreNotFollowed(t *testing.T) {
+	listPrivate(t, "*.corp.example")
+	for _, c := range []struct {
+		from, found string
+		want        bool
+	}{
+		{"https://brand.example.com/", "https://wiki.corp.example/colors", true},
+		{"https://wiki.corp.example/", "https://git.corp.example/colors", false},
+		{"https://brand.example.com/", "https://example.com/colors", false},
+	} {
+		if got := LeadsToListedHost(c.from, c.found); got != c.want {
+			t.Errorf("%s -> %s = %v", c.from, c.found, got)
+		}
+	}
+}
+
+// A page that never met a proxy sign-in cannot get the sign-in route by
+// redirecting to a site that did: its second load would skip the filter.
+func TestRedirectToSignInSiteKeepsTheFilter(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	var mu sync.Mutex
+	var seen []string
+	var loads atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.Host, "signin.test") {
+			w.Header().Set("Proxy-Authenticate", "Negotiate")
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, r.Method+" "+r.Host)
+		mu.Unlock()
+		if r.Method == http.MethodConnect {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html")
+		if r.URL.Path != "/" {
+			return
+		}
+		if loads.Add(1) == 1 {
+			http.Redirect(w, r, "http://signin.test/", http.StatusFound)
+			return
+		}
+		_, _ = io.WriteString(w, "<html><body>"+longArticle+`<script>
+new WebSocket("ws://10.1.2.3:8080/internal");
+new WebSocket("ws://wiki.corp.invalid/listed");
+new WebSocket("ws://169.254.169.254/meta");</script></body></html>`)
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+			return upstream.URL
+		}
+		return ""
+	}})
+	listPrivate(t, "wiki.corp.invalid")
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{IsolateBrowserScrapes: true})
+	defer p.Close()
+
+	_, _ = p.scrapeBrowser(context.Background(), "http://hostile.test/", 5000, false)
+	time.Sleep(time.Second)
+	if loads.Load() != 1 {
+		t.Errorf("the page was loaded %d times, want once", loads.Load())
+	}
+	if got := signIns.proxyFor("hostile.test"); got != "" {
+		t.Errorf("hostile.test was recorded as a sign-in site (%q)", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, line := range seen {
+		if strings.Contains(line, "10.1.2.3") || strings.Contains(line, "wiki.corp") || strings.Contains(line, "169.254") {
+			t.Errorf("went past the filtering proxy: %s", line)
+		}
+	}
+}
+
+// A website reached directly that answers 407 by itself is not a proxy asking
+// for a sign-in, also when only HTTPS requests have a proxy and that one does.
+func TestWebsite407OnADirectRouteIsNotASignIn(t *testing.T) {
+	site := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer site.Close()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Proxy-Authenticate", "Negotiate")
+		w.WriteHeader(http.StatusProxyAuthRequired)
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTPS_PROXY" {
+			return upstream.URL
+		}
+		return ""
+	}})
+	testDNS(t, func(string) (net.IP, time.Duration) { return net.IPv4(127, 0, 0, 1), 0 })
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	e := &egressProxy{password: "x", policy: egressPolicy{allowPrivate: true}, transport: newSSRFSafeTransport(true, &http.Transport{})}
+	target := strings.Replace(site.URL, "127.0.0.1", "site.test", 1) + "/"
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil)
+	req.Header.Set("Proxy-Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(egressUser+":x")))
+	e.ServeHTTP(httptest.NewRecorder(), req)
+	if got := signIns.proxyFor("site.test"); got != "" {
+		t.Errorf("the site was recorded as a sign-in site (%q)", got)
+	}
+}
+
+// Where the browser signs in to the proxy by itself, workers and frames in
+// another process are outside the page's own interception. They keep working,
+// and their requests get the same check.
+func TestSignInRouteGuardsWorkersAndFrames(t *testing.T) {
+	if !chromeAvailable() {
+		t.Skip("no browser installed")
+	}
+	show := `<script>function show(x){var p=document.createElement("p");p.textContent=x;document.querySelector("article").appendChild(p)}
+addEventListener("message",function(e){show(e.data)})</script>`
+	worker := func(target string) string {
+		return `<script>var w=new Worker(URL.createObjectURL(new Blob(['fetch("` + target + `").then(function(r){return r.text()}).then(function(t){postMessage("WORKER-"+t)},function(){postMessage("WORKER-REFUSED")})'])));w.onmessage=function(e){show(e.data)}</script>`
+	}
+	frame := func(target string) string {
+		return `<script>fetch("` + target + `").then(function(r){return r.text()}).then(function(t){parent.postMessage("FRAME-"+t,"*")},function(){parent.postMessage("FRAME-REFUSED","*")})</script>`
+	}
+	var mu sync.Mutex
+	var seen []string
+	var refused atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect || (strings.HasPrefix(r.Host, "signin.test") && refused.Add(1) == 1) {
+			w.Header().Set("Proxy-Authenticate", "Negotiate")
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
+		mu.Lock()
+		seen = append(seen, r.Host+r.URL.Path)
+		mu.Unlock()
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Content-Type", "text/html")
+		switch r.Host + r.URL.Path {
+		case "signin.test/ok":
+			_, _ = io.WriteString(w, "<html><body>"+longArticle+show+worker("http://signin.test/data")+`<iframe src="http://frame.test/ok"></iframe></body></html>`)
+		case "signin.test/inward":
+			_, _ = io.WriteString(w, "<html><body>"+longArticle+show+worker("http://10.1.2.3/secret")+`<iframe src="http://frame.test/inward"></iframe></body></html>`)
+		case "signin.test/socket":
+			_, _ = io.WriteString(w, "<html><body>"+longArticle+`<script>new Worker(URL.createObjectURL(new Blob(['new WebSocket("ws://10.1.2.3:8080/live")'])))</script></body></html>`)
+		case "frame.test/ok":
+			_, _ = io.WriteString(w, "<html><body>"+frame("http://frame.test/data")+"</body></html>")
+		case "frame.test/inward":
+			_, _ = io.WriteString(w, "<html><body>"+frame("http://10.9.9.9/secret")+"</body></html>")
+		default:
+			_, _ = io.WriteString(w, "OK")
+		}
+	}))
+	defer upstream.Close()
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTP_PROXY" || k == "HTTPS_PROXY" {
+			return upstream.URL
+		}
+		return ""
+	}})
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	resetPool(t)
+	p := NewPipeline(PipelineConfig{})
+	defer p.Close()
+
+	res, err := p.scrapeBrowser(context.Background(), "http://signin.test/ok", 8000, false)
+	if err != nil {
+		t.Fatalf("a page with a worker and a frame: %v", err)
+	}
+	if !strings.Contains(res.Content, "WORKER-OK") || !strings.Contains(res.Content, "FRAME-OK") {
+		t.Errorf("the worker or the frame did not run: %q", res.Content)
+	}
+
+	res, err = p.scrapeBrowser(context.Background(), "http://signin.test/inward", 8000, false)
+	if err != nil {
+		t.Fatalf("a page whose worker and frame ask for private addresses: %v", err)
+	}
+	if !strings.Contains(res.Content, "WORKER-REFUSED") || !strings.Contains(res.Content, "FRAME-REFUSED") {
+		t.Errorf("content = %q", res.Content)
+	}
+	mu.Lock()
+	for _, line := range seen {
+		if strings.HasPrefix(line, "10.") {
+			t.Errorf("the proxy was asked for %s", line)
+		}
+	}
+	mu.Unlock()
+
+	// A WebSocket cannot be refused one by one, so the page is not read.
+	if _, err := p.scrapeBrowser(context.Background(), "http://signin.test/socket", 8000, false); !errors.Is(err, ErrSSRFBlocked) {
+		t.Errorf("a worker's WebSocket to a private address: got %v, want a refusal", err)
+	}
+}

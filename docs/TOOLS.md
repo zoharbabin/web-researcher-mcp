@@ -381,6 +381,8 @@ Raw responses are keyed like any other scrape: the cache key includes `mode` (so
 1. SSRF VALIDATION
    └─ Resolve DNS, check all IPs against private ranges
    └─ Block: loopback, link-local, RFC1918, metadata endpoints
+   └─ Hosts in ALLOW_PRIVATE_HOSTS may be private (metadata stays blocked)
+   └─ With ALLOWED_DOMAINS set: only listed sites, and the Jina and Exa tiers are skipped
 
 2. CONTENT TYPE DETECTION
    ├─ YouTube URL → YouTube extractor (4-strategy fallback):
@@ -514,8 +516,8 @@ All scrape errors are typed as `ScrapeError{Kind, Message, Cause, URL, Tier}`. T
 
 | ErrorKind | Retryable | Trigger | LLM Message (verbatim shape from `scrape.go`) |
 |-----------|-----------|---------|-----------------------------------------------|
-| `ErrValidation` | no (permanent) | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist denial | "URL rejected for {url}: {detail}. Provide a valid public http(s) URL." |
-| `ErrNetwork` | yes | DNS failure, timeout, connection refused, TLS | "Network error on {url}: {detail}. Check connectivity." |
+| `ErrValidation` | no (permanent) | Unsupported scheme, empty host, SSRF / private-IP / blocked-hostname denial, domain allowlist denial (also when a redirect leaves the list) | "URL rejected for {url}: {detail}. Provide a valid public http(s) URL." For a private host that is not listed: "URL rejected for {url}. {host} is on a private network. If it is an internal site you want read, add it to ALLOW_PRIVATE_HOSTS and restart the server." For a listed host reached through a link the caller did not give, it says to pass the URL to `scrape_page` |
+| `ErrNetwork` | yes, except a network-settings fault | DNS failure, timeout, connection refused, TLS. A network-settings fault (untrusted certificate, proxy refusal, proxy sign-in the server cannot do) is not retryable and maps to `inform_user` | "Network error on {url}: {detail}. Check connectivity." A network-settings fault says instead "Network settings blocked {url}. {what to change}" |
 | `ErrBlocked` | no (remote refusal) | HTTP 403, remote bot detection / JS-wall interstitial | "Blocked: {url} uses bot detection. Try an alternative source — its content can't be read directly." When `site_login` is available, the second sentence says instead that signing in may get past the block |
 | `ErrNotFound` | no (dead link) | HTTP 404 / 410, or DNS NXDOMAIN | "Not found: {url} does not exist (404/410, or the domain could not be resolved). Check the URL." |
 | `ErrBrowser` | no | Chrome not found, launch failed, connect failed | "Scrape failed: Chrome unavailable. Set CHROME_PATH or install Chrome. Report at {issueURL}" |
@@ -531,6 +533,8 @@ When all tiers fail, the composite error message lists each tier's outcome (e.g.
 
 ### Purpose
 Combined search + scrape pipeline with quality scoring, deduplication, and source ranking. When you need the text of several results, call `search_and_scrape` instead of `web_search` followed by many `scrape_page` calls.
+
+A result on a host in `ALLOW_PRIVATE_HOSTS` is read only when the search provider is itself on a listed host (a self-hosted SearXNG or degoog). From a public provider it is reported as a failed source. Read it with `scrape_page`.
 
 ### Input Schema
 
@@ -1371,7 +1375,7 @@ Export a completed `sequential_search` session as a shareable deliverable — a 
 - **Markdown report** contains: research-goal heading, a metadata block (session id, started, step/source counts), every step with its reasoning/confidence/rejected-approaches/timestamp (revisions and branches are labeled in the step heading), an Open Questions section (knowledge gaps), a numbered Sources list, and a provenance footer (export time, tenant).
 - Deterministic: same session → byte-identical output aside from the `exportedAt` stamp (idempotency).
 - Sessions are private to their owning `(tenant, user)`; a leaked sessionId is honored only for its owner.
-- **`verify_links=true`**: runs a batched SSRF-safe liveness check on every recorded source URL and attaches a Wayback Machine snapshot URL for any dead link. Best-effort — a URL that can't be checked is left unverified, never an error. Off by default (adds latency proportional to source count).
+- **`verify_links=true`**: runs a batched SSRF-safe liveness check on every recorded source URL and attaches a Wayback Machine snapshot URL for any dead link. Best-effort — a URL that can't be checked is left unverified, never an error. Sources on an `ALLOW_PRIVATE_HOSTS` site are not checked. Off by default (adds latency proportional to source count).
 - **Revision discoverability (#512)**: a step revised by a later one (`isRevision`+`revisesStep`) is annotated with a derived `supersededBy` signal in both formats — the markdown heading gains `(superseded by step N)` alongside the existing `(revises step N)` label on the revising step, and in the `json` document each revised step in `document.steps[]` carries `"supersededBy": N`. Derived at read time from the full step list; the revised step's stored data is never mutated, so this stays additive/audit-trail.
 
 ### Annotations
@@ -2137,7 +2141,7 @@ Create or renew a saved login so `scrape_page` can read pages behind it. Call `s
 
 | Field | Type | Required | Notes |
 |-------|------|----------|-------|
-| `url` | string | yes | http(s) page on the site you want to read, such as its login page or home page. Use the site itself, not a third-party sign-in page (for YouTube pass `https://www.youtube.com/`, not `accounts.google.com`): the login is saved for this URL's registrable domain only. Must have a registrable domain (no IP addresses, `localhost` or bare public suffixes) and no embedded credentials. Private and internal hosts are refused unless `ALLOW_PRIVATE_IPS=true` |
+| `url` | string | yes | http(s) page on the site you want to read, such as its login page or home page. Use the site itself, not a third-party sign-in page (for YouTube pass `https://www.youtube.com/`, not `accounts.google.com`): the login is saved for this URL's registrable domain only. Must have a registrable domain (no IP addresses, `localhost` or bare public suffixes) and no embedded credentials. Private and internal hosts are refused unless the host is in `ALLOW_PRIVATE_HOSTS` (or `ALLOW_PRIVATE_IPS=true`) |
 | `replace` | boolean | no | Default `false`. When a valid saved login for the site exists, `site_login` returns `already_signed_in` (with `kind`, `domain`, `expiresAt`) and saves nothing. Set `true` to sign in again, for example when `scrape_page` returns `loginRequired: true` |
 | `use_login_window` | boolean | no | Default `false`. Set `true` to open a separate visible window and save the sign-in as a private browser profile. Use it for LinkedIn and other sites that reject copied cookies, if you do not use Chrome, Edge or Brave, or cannot turn on remote debugging. Always used over HTTP. The window has none of your existing sessions, so you sign in by hand |
 
@@ -2304,7 +2308,7 @@ Read-only, on-demand views exposed as MCP Resources (not tools). Read with `Read
 | `stats://providers` | Configured Providers | Every configured provider by name and capability type |
 | `lenses://catalog` | Search Lens Catalog | All available search lenses — name, description, domain count, and whether a dedicated Custom Search Engine is configured. Pass a `name` to `web_search`, `academic_search`, `news_search`, or `image_search` as the `lens` parameter to restrict results to authoritative sources for that domain. |
 | `diagnostics://errors/recent` | Recent Errors | Bounded, newest-first ring of recent tool errors (redacted, tenant-scoped) |
-| `diagnostics://health` | Provider Health | Live circuit-breaker state per provider; empty when multi-provider routing is not enabled |
+| `diagnostics://health` | Provider Health | Live circuit-breaker state per provider (none listed when multi-provider routing is not enabled). Over STDIO, also the network settings in use: proxy and extra certificate files |
 | `diagnostics://panel/spend` | Research Panel Spend | `research_panel`'s per-tenant cost tracking (#303): today's spend, the configured daily cap, and remaining budget. Reports `"configured": false` when cost tracking isn't enabled (no price table or caps set) |
 | `research://artifact/{id}` | Research Artifact | Large-payload store for `scrape_page` (raw mode), `search_and_scrape`, and `research_export` results served via `resource_link` |
 

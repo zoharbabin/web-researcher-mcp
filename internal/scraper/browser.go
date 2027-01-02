@@ -2,6 +2,7 @@ package scraper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -12,6 +13,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/go-rod/rod"
 	"github.com/go-rod/rod/lib/launcher"
 	"github.com/go-rod/rod/lib/proto"
@@ -21,6 +24,7 @@ import (
 )
 
 type browserPool struct {
+	proxy       string // the proxy flags the browser was started with
 	mu          sync.Mutex
 	browser     *rod.Browser
 	bin         string // binary the browser runs
@@ -29,6 +33,9 @@ type browserPool struct {
 	idleTimeout time.Duration
 	idleTimer   *time.Timer
 	activeUses  int
+	// scopes holds one browser context per route, for the scrapes that may
+	// share connections, cache and cookies (see scopeFor).
+	scopes map[scopeRoute]*rod.Browser
 }
 
 var (
@@ -62,7 +69,15 @@ func getBrowserPool(chromePath string, noSandbox bool, store *chrome.Store, maxP
 	if pool.browser != nil && store.InUse(pool.bin) && pool.activeUses == 0 {
 		pool.closeLocked()
 	}
+	// The launch flags carry the environment's proxy. Scrapes do not depend on
+	// them: each browser context names its own route.
+	server, bypass := netenv.Default().BrowserProxy()
+	proxy := server + " " + bypass
+	if pool.browser != nil && proxy != pool.proxy && pool.activeUses == 0 {
+		pool.closeLocked()
+	}
 	if pool.browser == nil {
+		pool.proxy = proxy
 		pool.init(chromePath, noSandbox, store)
 	}
 	pool.idleTimeout = idleTimeout
@@ -70,6 +85,91 @@ func getBrowserPool(chromePath string, noSandbox bool, store *chrome.Store, maxP
 		pool.touchLocked()
 	}
 	return pool
+}
+
+// browserEgress says how a page at rawURL connects: through the filtering proxy
+// (via), or, where the machine's proxy wants a sign-in from the browser for
+// that site, through that proxy alone (upstream). When the filtering proxy
+// cannot start, the browser is not used at all.
+func browserEgress(allowPrivate bool, rawURL string) (via *egressProxy, upstream string, err error) {
+	if upstream = signInProxy(rawURL); upstream != "" {
+		return nil, upstream, nil
+	}
+	via, err = egressFor(egressPolicy{allowPrivate: allowPrivate, listedHosts: listedURL(rawURL)})
+	if err != nil {
+		slog.Warn("the browser's filtering proxy could not start", "error", err)
+		return nil, "", err
+	}
+	return via, "", nil
+}
+
+// signInProxy is the proxy the browser signs in to for a page at rawURL, or "".
+func signInProxy(rawURL string) string {
+	u, err := neturl.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return signIns.proxyFor(u.Hostname())
+}
+
+// scopeRoute is where a browser context sends its connections.
+type scopeRoute struct {
+	via      *egressProxy
+	upstream string
+}
+
+// newScope opens a browser context: its own cookies and cache, its connections
+// through the route's proxy, and no downloads. The returned func disposes of it.
+func newScope(browser *rod.Browser, route scopeRoute) (*rod.Browser, func(), error) {
+	create := proto.TargetCreateBrowserContext{DisposeOnDetach: true}
+	// "<-loopback>" removes Chromium's rule that loopback skips the proxy, so
+	// nothing is dialed directly.
+	switch {
+	case route.via != nil:
+		create.ProxyServer, create.ProxyBypassList = route.via.server(), "<-loopback>"
+	case route.upstream != "":
+		create.ProxyServer, create.ProxyBypassList = route.upstream, "<-loopback>"
+	}
+	res, err := create.Call(browser.Timeout(livenessCheckTimeout))
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to create browser context: %w", err)
+	}
+	scope := browser.Context(browser.GetContext())
+	scope.BrowserContextID = res.BrowserContextID
+	dispose := func() { _ = scope.Timeout(livenessCheckTimeout).Close() }
+	if err := denyDownloads(scope, scope.BrowserContextID); err != nil {
+		dispose()
+		return nil, nil, fmt.Errorf("failed to block downloads: %w", err)
+	}
+	return scope, dispose, nil
+}
+
+// scopeFor returns the browser context a scrape runs in and a func to call when
+// the scrape is done. With own set the scrape gets a context to itself, which
+// is destroyed afterwards: a scrape with saved cookies, and every scrape on a
+// server with more than one user. Otherwise scrapes on one route share a
+// context, and with it warm connections and a cache.
+func (bp *browserPool) scopeFor(browser *rod.Browser, route scopeRoute, own bool) (*rod.Browser, func(), error) {
+	if own {
+		return newScope(browser, route)
+	}
+	bp.mu.Lock()
+	defer bp.mu.Unlock()
+	if bp.browser != browser { // replaced meanwhile: do not keep anything
+		return newScope(browser, route)
+	}
+	if scope := bp.scopes[route]; scope != nil {
+		return scope, func() {}, nil
+	}
+	scope, _, err := newScope(browser, route)
+	if err != nil {
+		return nil, nil, err
+	}
+	if bp.scopes == nil {
+		bp.scopes = map[scopeRoute]*rod.Browser{}
+	}
+	bp.scopes[route] = scope
+	return scope, func() {}, nil
 }
 
 // touchLocked (re)arms the idle-close timer from now. A no-op while the pool
@@ -193,7 +293,16 @@ func (bp *browserPool) init(chromePath string, noSandbox bool, store *chrome.Sto
 		// Defense-in-depth: suppresses AutomationControlled at the Blink feature
 		// flag level. Redundant after deleting enable-automation (Blink will not
 		// set the property), but harmless as a second layer.
-		Set("disable-blink-features", "AutomationControlled")
+		Set("disable-blink-features", "AutomationControlled").
+		// A popup or a shared worker would make requests no page guard sees.
+		Delete("disable-popup-blocking").
+		Set("disable-shared-workers").
+		// WebRTC would send UDP to any address a page names, around the proxy.
+		// Chromium builds differ in which of the two switch names they read.
+		Set("webrtc-ip-handling-policy", "disable_non_proxied_udp").
+		Set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp").
+		// QUIC is UDP too, and would skip the proxy.
+		Set("disable-quic")
 	// The browser reports its real version and operating system, to pages and to
 	// their workers alike, and runs sandboxed where the system allows it.
 	l = engine.Apply(l, true)
@@ -265,6 +374,7 @@ func (bp *browserPool) closeLocked() {
 		// timeout only guards the case where it doesn't.
 		_ = bp.browser.Timeout(livenessCheckTimeout).Close()
 		bp.browser = nil
+		bp.scopes = nil
 	}
 	if bp.launcher != nil {
 		bp.launcher.Kill()
@@ -280,6 +390,28 @@ func (bp *browserPool) closeLocked() {
 }
 
 func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int, raw bool) (*ScrapeResult, error) {
+	if !listedURL(url) {
+		ctx = withoutPrivateHosts(ctx)
+	}
+	via, upstream, err := browserEgress(p.config.AllowPrivateIPs, url)
+	if err != nil {
+		return nil, browserError(url, err, "the browser's filtering proxy could not start")
+	}
+	result, err := p.scrapeBrowserOnce(ctx, url, maxLength, raw, scopeRoute{via, upstream})
+	// The page that found out the machine's proxy wants a sign-in only the
+	// browser can do gets its second try with the browser signing in itself.
+	// Only a sign-in asked for this page's own host counts: one met on the way
+	// to another site would let any page pick that route.
+	if err != nil && via != nil && ctx.Err() == nil {
+		if upstream = signInProxy(url); upstream != "" {
+			return p.scrapeBrowserOnce(ctx, url, maxLength, raw, scopeRoute{upstream: upstream})
+		}
+	}
+	return result, err
+}
+
+func (p *Pipeline) scrapeBrowserOnce(ctx context.Context, url string, maxLength int, raw bool, route scopeRoute) (*ScrapeResult, error) {
+	via := route.via
 	// Defensive: callers gate on browserEnabled(), but never let the "disabled"
 	// sentinel reach the browser pool as if it were a real binary path.
 	if p.config.ChromePath == chromeDisabled {
@@ -288,6 +420,14 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
+
+	// Before the browser: a refused address should not cost a browser start.
+	if err := validateURLHost(ctx, url, p.config.AllowPrivateIPs); err != nil {
+		if errors.Is(err, ErrSSRFBlocked) {
+			return nil, ssrfRefusal(url)
+		}
+		return nil, networkError(url, "browser", err)
+	}
 
 	bp := getBrowserPool(p.config.ChromePath, p.config.ChromeNoSandbox, p.config.BrowserStore, p.config.MaxBrowserConcurrency, p.config.BrowserIdleTimeout)
 	browser := bp.acquire()
@@ -301,28 +441,18 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 		return nil, browserError(url, bp.initErr, msg)
 	}
 
-	// Vault-backed scrape (issue #241): the cookies live only in a fresh
-	// incognito context that is disposed on every exit path, so they can never
-	// reach the shared default context or a later scrape. The host is validated
-	// before any cookie is handed to Chromium.
+	// A vault-backed scrape (issue #241) gets a context of its own, disposed on
+	// every exit path, so its cookies never reach another scrape.
 	cookies := cookiesFrom(ctx)
-	scope := browser
+	scope, done, err := bp.scopeFor(browser, route, len(cookies) > 0 || p.config.IsolateBrowserScrapes)
+	if err != nil {
+		return nil, err
+	}
+	defer done()
 	if len(cookies) > 0 {
-		if err := validateURLHost(ctx, url, p.config.AllowPrivateIPs); err != nil {
-			return nil, browserError(url, err, "cookie-bearing navigation blocked: "+err.Error())
-		}
-		incognito, err := browser.Incognito()
-		if err != nil {
-			return nil, fmt.Errorf("failed to create incognito context: %w", err)
-		}
-		defer func() { _ = incognito.Close() }()
-		if err := denyDownloads(incognito, incognito.BrowserContextID); err != nil {
-			return nil, fmt.Errorf("failed to block downloads: %w", err)
-		}
-		if err := incognito.SetCookies(toCDPCookies(cookies, time.Now())); err != nil {
+		if err := scope.SetCookies(toCDPCookies(cookies, time.Now())); err != nil {
 			return nil, fmt.Errorf("failed to set cookies: %w", err)
 		}
-		scope = incognito
 	}
 
 	page, err := stealth.Page(scope)
@@ -333,22 +463,11 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 
 	page = page.Context(ctx)
 
-	// Every main-frame hop (including redirects) is validated before Chromium
-	// sends it, so cookies cannot follow a redirect to a blocked host.
-	if len(cookies) > 0 {
-		router := page.HijackRequests()
-		if err := router.Add("*", proto.NetworkResourceTypeDocument, func(h *rod.Hijack) {
-			if verr := ValidateHost(ctx, h.Request.URL().Hostname(), p.config.AllowPrivateIPs); verr != nil {
-				h.Response.Fail(proto.NetworkErrorReasonBlockedByClient)
-				return
-			}
-			h.ContinueRequest(&proto.FetchContinueRequest{})
-		}); err != nil {
-			return nil, fmt.Errorf("failed to guard navigation: %w", err)
-		}
-		go router.Run()
-		defer func() { _ = router.Stop() }()
+	guard, err := p.guardPage(ctx, page, via)
+	if err != nil {
+		return nil, err
 	}
+	defer guard.close()
 
 	if err := page.SetViewport(&proto.EmulationSetDeviceMetricsOverride{
 		Width:  1920,
@@ -394,6 +513,9 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	)
 
 	err = page.Navigate(url)
+	if guard.refusedPage(err) {
+		return nil, guard.refusal(url)
+	}
 	if err != nil {
 		return nil, networkError(url, "browser", fmt.Errorf("navigation failed: %w", err))
 	}
@@ -453,6 +575,10 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 
 	// Eval, not page.Element("title"): Element waits for a missing node until the
 	// context ends.
+	// A script may have moved the page somewhere blocked since it loaded.
+	if guard.refusedPage(nil) {
+		return nil, guard.refusal(url)
+	}
 	var title string
 	if v, err := page.Eval(`() => document.title`); err == nil {
 		title = strings.TrimSpace(v.Value.Str())
@@ -506,13 +632,13 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	return res, nil
 }
 
-// validateURLHost applies ValidateHost to rawURL's host.
+// validateURLHost applies validateTarget to rawURL's host.
 func validateURLHost(ctx context.Context, rawURL string, allowPrivate bool) error {
 	u, err := neturl.Parse(rawURL)
 	if err != nil {
 		return err
 	}
-	return ValidateHost(ctx, u.Hostname(), allowPrivate)
+	return validateTarget(ctx, u.Hostname(), allowPrivate)
 }
 
 // servedAppShell requests the page again and reports whether the answer is an

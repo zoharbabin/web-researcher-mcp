@@ -440,7 +440,7 @@ func TestBrowserBlocksRedirectToBlockedHost(t *testing.T) {
 	p := browserCookieTestPipeline(true)
 	ctx := WithCookies(context.Background(), []cookievault.Cookie{hostOnly("sid", "SECRET", srv.host())})
 	_, err := p.scrapeBrowser(ctx, srv.URL+"/", 5000, false)
-	if err == nil || !strings.Contains(err.Error(), "BLOCKED_BY_CLIENT") {
+	if !errors.Is(err, ErrSSRFBlocked) {
 		t.Fatalf("err = %v, want the redirect refused by the guard", err)
 	}
 }

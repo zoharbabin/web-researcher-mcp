@@ -100,7 +100,8 @@ web-researcher-mcp/
 │   ├── server/                   # MCP server lifecycle (STDIO + HTTP)
 │   ├── tools/                    # Tool handlers (one file per tool)
 │   ├── search/                   # Pluggable providers + router + lens routing
-│   ├── scraper/                  # Tiered pipeline (markdown → stealth → Jina Reader → HTML → browser) + SPA fast-path + SSRF protection + optional paid Exa final tier
+│   ├── scraper/                  # Tiered pipeline (markdown → stealth → Jina Reader → HTML → browser) + SPA fast-path + SSRF protection (browser traffic goes through a filtering loopback proxy) + optional paid Exa final tier
+│   ├── netenv/                   # Every outbound connection: OS + env CA trust, env/OS/PAC proxy, change detection
 │   ├── documents/                # PDF, DOCX, PPTX parsing
 │   ├── cache/                    # Hybrid cache (memory L1 + optional Redis L2 + disk L3)
 │   ├── auth/                     # OAuth 2.1 middleware (JWT/JWKS)
@@ -238,6 +239,7 @@ These reach operators through read-only MCP Resources (`diagnostics://errors/rec
 |---------|---------|-----|
 | MCP Protocol | `github.com/modelcontextprotocol/go-sdk` | Official MCP SDK, full spec compliance |
 | HTML Parsing | `github.com/PuerkitoBio/goquery` | jQuery-style CSS selectors |
+| PAC evaluation | `github.com/dop251/goja` | Pure-Go JavaScript interpreter for proxy auto-config scripts, no file or network access beyond name lookups |
 | Headless Browser | `github.com/go-rod/rod` + `go-rod/stealth` | DevTools Protocol, uses the installed Chrome/Chromium/Edge (`internal/chrome`), anti-detection |
 | In-Memory Cache | Custom `sync.RWMutex` + map | Expiry-ordered eviction with TTL, size-bounded |
 | Disk Cache | File-based with AES-256-GCM | Custom implementation, no external dependency |

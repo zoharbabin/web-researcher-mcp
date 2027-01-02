@@ -201,9 +201,14 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 		if err != nil {
 			return toolError("could not resolve domain: " + err.Error()), nil, nil
 		}
+		// Unless the caller named an internal site (ALLOW_PRIVATE_HOSTS), nothing
+		// this call finds may lead to one.
+		if input.URL == "" || !scraper.ListedURL("https://"+domain) {
+			ctx = scraper.FoundElsewhere(ctx)
+		}
 
 		// Cache lookup.
-		cacheKey := brandCacheKey(domain, depth)
+		cacheKey := brandCacheKey(domain, depth) + deps.Scraper.PolicyTag()
 		if cached, meta, ok := deps.Cache.GetWithMeta(ctx, cacheKey); ok && meta != nil {
 			var res brandResearchResult
 			if err := json.Unmarshal(cached, &res); err == nil {
@@ -1226,6 +1231,9 @@ func probeBrandPage(ctx context.Context, deps Dependencies, domain string, resul
 						}
 					}
 				}
+				if scraper.LeadsToListedHost(guidelinesURL, link) {
+					continue
+				}
 				colorResult, colorErr := deps.Scraper.Scrape(ctx, link, 50000)
 				if colorErr != nil || colorResult == nil {
 					continue
@@ -1496,7 +1504,9 @@ func searchBrandGuidelines(ctx context.Context, deps Dependencies, companyName, 
 
 	foundQualifying := false
 	for _, q := range queries {
-		results, err := deps.Search.Web(ctx, search.WebSearchParams{Query: q, NumResults: 5})
+		// The search engine is the operator's own, also when it runs on an
+		// internal host. What it returns is still a found link.
+		results, err := deps.Search.Web(scraper.ConfiguredService(ctx), search.WebSearchParams{Query: q, NumResults: 5})
 		if err != nil || len(results) == 0 {
 			continue
 		}

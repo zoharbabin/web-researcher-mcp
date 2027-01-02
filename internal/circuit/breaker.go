@@ -60,6 +60,9 @@ type Config struct {
 	// as "Rate limited (). Wait 60 seconds..." with the provider name silently
 	// dropped from both the message and the structured JSON error).
 	Name string
+	// Epoch, when set, counts changes to the world outside the provider, such as
+	// the machine's network settings. A change forgets earlier failures.
+	Epoch func() uint64
 }
 
 type Breaker struct {
@@ -72,6 +75,8 @@ type Breaker struct {
 	halfOpenAttempts int
 	config           Config
 	name             string
+	epoch            uint64
+	epochSeen        bool
 }
 
 // WithName returns a copy of cfg with Name set — used at each provider's
@@ -92,6 +97,8 @@ func New(cfg Config) *Breaker {
 	if cfg.HalfOpenAttempts <= 0 {
 		cfg.HalfOpenAttempts = 1
 	}
+	// Epoch is first read on use: at startup it may still be reading the
+	// machine's network settings.
 	return &Breaker{config: cfg, name: cfg.Name}
 }
 
@@ -132,6 +139,13 @@ func (b *Breaker) Ready() bool {
 }
 
 func (b *Breaker) allowRequest() bool {
+	if b.config.Epoch != nil {
+		// Read outside the lock: it may take a moment.
+		if e := b.config.Epoch(); b.moveTo(e) {
+			return true
+		}
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -154,6 +168,22 @@ func (b *Breaker) allowRequest() bool {
 		return b.halfOpenAttempts < b.config.HalfOpenAttempts
 	}
 	return false
+}
+
+// moveTo closes the breaker when the epoch has changed.
+func (b *Breaker) moveTo(epoch uint64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if !b.epochSeen {
+		b.epoch, b.epochSeen = epoch, true
+		return false
+	}
+	if epoch == b.epoch {
+		return false
+	}
+	b.epoch = epoch
+	b.onSuccess()
+	return true
 }
 
 func (b *Breaker) onSuccess() {

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/zoharbabin/web-researcher-mcp/internal/netenv"
+
 	"github.com/google/uuid"
 )
 
@@ -239,7 +241,7 @@ func NewLogger(cfg Config) (*Logger, error) {
 		prevHash:           prevHash,
 	}
 	if cfg.WebhookURL != "" {
-		l.webhookClient = &http.Client{Timeout: webhookTimeout}
+		l.webhookClient = &http.Client{Timeout: webhookTimeout, Transport: netenv.NewTransport(netenv.TransportOptions{})}
 		// Bounded in-flight exports (16) so a stalled receiver can't spawn an
 		// unbounded number of goroutines under sustained event volume.
 		l.webhookSem = make(chan struct{}, 16)

@@ -955,7 +955,7 @@ func TestDegoogTransportCauseHidesHost(t *testing.T) {
 		"ssrf no IP":   {fmt.Errorf("no IP addresses found for %s", host), "no IP addresses found for the DEGOOG_URL host"},
 		"cert verify":  {&tls.CertificateVerificationError{Err: x509.HostnameError{Certificate: cert, Host: host}}, "TLS certificate check failed for the DEGOOG_URL host"},
 		"hostname":     {x509.HostnameError{Certificate: cert, Host: host}, "TLS certificate check failed for the DEGOOG_URL host"},
-		"ssrf blocked": {&net.OpError{Op: "dial", Net: "tcp", Err: scraper.ErrSSRFBlocked}, "SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs ALLOW_PRIVATE_IPS=true, and cloud metadata and *.svc.cluster.local hosts are always blocked"},
+		"ssrf blocked": {&net.OpError{Op: "dial", Net: "tcp", Err: scraper.ErrSSRFBlocked}, "SSRF protection blocked the DEGOOG_URL host; a localhost or private address needs its host listed in ALLOW_PRIVATE_HOSTS, and cloud metadata and *.svc.cluster.local hosts are always blocked"},
 	}
 	for name, c := range cases {
 		client := &http.Client{Transport: degoogRT(func(*http.Request) (*http.Response, error) { return nil, c.cause })}
@@ -1010,7 +1010,7 @@ func TestDegoogProvider_SSRFBlockedNamesFix(t *testing.T) {
 		t.Fatal("want SSRF error")
 	}
 	msg := err.Error()
-	for _, want := range []string{"DEGOOG_URL", "ALLOW_PRIVATE_IPS=true", "svc.cluster.local"} {
+	for _, want := range []string{"DEGOOG_URL", "ALLOW_PRIVATE_HOSTS", "svc.cluster.local"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("%q does not name %q", msg, want)
 		}

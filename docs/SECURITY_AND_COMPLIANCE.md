@@ -104,7 +104,7 @@ The highest-severity risk for a scraping server. Our defense:
 
 Blocked ranges: RFC 1918, link-local (169.254.0.0/16), loopback, multicast, carrier-grade NAT, documentation ranges, IPv6 equivalents. See `internal/scraper/ssrf.go` for the canonical list.
 
-Escape hatch: `ALLOW_PRIVATE_IPS=true` for development/intranet scraping. Domain allowlist: `ALLOWED_DOMAINS=a.com,b.com` for enterprise lock-down.
+Internal sites: `ALLOW_PRIVATE_HOSTS` names the ones that may be read. `ALLOW_PRIVATE_IPS=true` opens all private addresses and is for development only. Domain allowlist: `ALLOWED_DOMAINS=a.com,b.com` for enterprise lock-down.
 
 ### Content Security
 
@@ -311,7 +311,7 @@ Deployment recommendations:
 The security- and privacy-relevant settings are grouped into these knobs — **defaults and exact variable names live in [`.env.example`](../.env.example) and [`docs/DEPLOYMENT.md`](DEPLOYMENT.md), the two authoritative homes** (this guide does not duplicate them, so they cannot drift):
 
 - **Encryption at rest** — a hex key turns on AES-256-GCM disk encryption for the cache, the TTL key/value store, and sessions; a previous-key slot enables zero-downtime rotation (decrypt-fallback + lazy re-encrypt).
-- **SSRF / scrape egress** — toggles for allowing private/RFC1918 IPs and a domain allowlist that restricts scrape targets.
+- **SSRF / scrape egress** — a list of internal hosts that may be read (`ALLOW_PRIVATE_HOSTS`), a toggle that opens all private/RFC1918 IPs, and a domain allowlist that restricts scrape targets.
 - **CORS** — an origin allowlist plus a fail-closed strict toggle (default deny on empty; see [`docs/MIGRATION.md`](MIGRATION.md)).
 - **Auth & scopes (HTTP mode)** — OAuth issuer/audience for JWKS validation, JWKS refresh interval, and optional per-tool scope enforcement.
 - **Admin surface** — the admin key that gates every `/admin/*` endpoint and the operator dashboard (constant-time compared; a deprecated alias is still accepted with a startup warning).

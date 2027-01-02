@@ -368,10 +368,10 @@ A new instance has no engines, and every search fails until you add some. In deg
 ```bash
 export SEARCH_PROVIDER=degoog
 export DEGOOG_URL=http://localhost:4444
-export ALLOW_PRIVATE_IPS=true   # needed for localhost or a private address
+export ALLOW_PRIVATE_HOSTS=localhost   # needed for localhost or a private address
 ```
 
-`ALLOW_PRIVATE_IPS=true` also lets `scrape_page` and the other fetch tools reach your private network. In a shared HTTP deployment, put degoog on a public address you control instead, or accept that risk. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `SSRF protection blocked the DEGOOG_URL host` means this check stopped the request.
+Listing a host also lets `scrape_page` and the other fetch tools read it, and in a shared HTTP deployment every caller can. In Kubernetes, use the short service name (`http://degoog:4444`): `*.svc.cluster.local` hosts are always blocked. The error `SSRF protection blocked the DEGOOG_URL host` means this check stopped the request.
 
 To use degoog with fallback, add it to routing, for example `SEARCH_ROUTING=degoog,duckduckgo`.
 

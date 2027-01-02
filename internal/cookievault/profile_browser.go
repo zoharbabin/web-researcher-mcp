@@ -61,6 +61,9 @@ type BrowserLaunch struct {
 	// NoSandbox turns Chrome's sandbox off (CHROME_NO_SANDBOX). LaunchBrowser
 	// also turns it off where this system cannot run it; see chrome.Probe.
 	NoSandbox bool
+	// ProxyServer, if set, is where a headless start sends all its traffic,
+	// loopback included. The caller answers the proxy's sign-in.
+	ProxyServer string
 
 	engine chrome.Engine // set by LaunchBrowser
 }
@@ -80,18 +83,30 @@ func (o BrowserLaunch) newLauncher() *launcher.Launcher {
 		// go-rod turns site isolation off by default. A browser that holds a login
 		// must keep Chrome's stock isolation between sites.
 		Delete("disable-site-isolation-trials").
-		Set("disable-features", "TranslateUI")
+		// A sandboxed frame in a process of its own would make requests the
+		// page's guard does not see.
+		Set("disable-features", "TranslateUI,IsolateSandboxedIframes")
 	if o.Bin != "" {
 		l = l.Bin(o.Bin)
 	}
 	if o.Headless {
-		l = l.HeadlessNew(true).Set("disable-gpu")
+		// Nobody is there to use a popup, and a page guard would not see it.
+		l = l.HeadlessNew(true).Set("disable-gpu").
+			Delete("disable-popup-blocking").Set("disable-shared-workers").
+			Set("webrtc-ip-handling-policy", "disable_non_proxied_udp").
+			Set("force-webrtc-ip-handling-policy", "disable_non_proxied_udp")
 	} else {
 		l = l.Headless(false)
 	}
 	e := o.engine
 	e.NoSandbox = o.NoSandbox || e.NoSandbox || (runtime.GOOS == "linux" && os.Geteuid() == 0)
-	return e.Apply(l, o.Headless)
+	l = e.Apply(l, o.Headless)
+	if o.Headless && o.ProxyServer != "" {
+		l = l.Set("proxy-server", o.ProxyServer).
+			Set("proxy-bypass-list", "<-loopback>").
+			Set("disable-quic")
+	}
+	return l
 }
 
 // ProfileBrowser is a running browser on a profile dir.
