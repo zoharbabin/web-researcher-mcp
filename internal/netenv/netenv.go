@@ -343,6 +343,17 @@ func (m *Manager) ProxiedURL(u *url.URL) bool {
 	return len(routes) > 0 && routes[0] != nil
 }
 
+// MayProxy reports whether any route for u is a proxy, first or later. A name
+// this machine cannot resolve may still be reached that way.
+func (m *Manager) MayProxy(u *url.URL) bool {
+	for _, p := range m.current(context.Background(), checkEvery).proxiesFor(u) {
+		if p != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // RoutesThrough reports whether server, in the form of Chromium's proxy-server
 // setting, is where the settings send u first. A proxy they name only after a
 // direct connection, or after another proxy that is in use, does not count.

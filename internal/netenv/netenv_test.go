@@ -246,6 +246,13 @@ func TestRoutesThroughMeansTheFirstRoute(t *testing.T) {
 	if at("second.test") {
 		t.Error("a second proxy counts as the route while the first is in use")
 	}
+	// A proxy named after DIRECT is not the route, but it may still be used.
+	if direct := (&url.URL{Scheme: "https", Host: "direct-first.test"}); m.ProxiedURL(direct) || !m.MayProxy(direct) {
+		t.Error("a proxy named after DIRECT: want not first, but among the routes")
+	}
+	if m.MayProxy(&url.URL{Scheme: "https", Host: "localhost"}) {
+		t.Error("a local address has a proxy among its routes")
+	}
 	// With the first one marked unreachable, the second is what requests use.
 	s.dead.Store("http://other:3128", box.now.Add(deadProxyFor))
 	if !at("second.test") {
@@ -566,6 +573,39 @@ func TestPAC(t *testing.T) {
 		}
 		if strings.Join(got, " ") != want {
 			t.Errorf("%s = %v, want %s", target, got, want)
+		}
+	}
+}
+
+// A script cannot make this process read a file: a source map it names is
+// never loaded, for the script and for code it evaluates.
+func TestPACScriptCannotNameAFileToRead(t *testing.T) {
+	t.Parallel()
+	mapFile := filepath.Join(t.TempDir(), "pac.map")
+	// Maps every line of the script to a source with a name of its own, so a
+	// map that was read shows in the position an error reports.
+	lines := strings.Count(pacHelpers, "\n") + 8
+	sourceMap := `{"version":3,"file":"proxy.pac","sources":["read-from-disk.js"],"names":[],"mappings":"AAAA` +
+		strings.Repeat(";AACA", lines) + `"}`
+	if err := os.WriteFile(mapFile, []byte(sourceMap), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	comment := "//# sourceMappingURL=file://" + filepath.ToSlash(mapFile)
+	for name, script := range map[string]string{
+		"the script": "function FindProxyForURL(u, h) { throw new Error('boom'); }\n" + comment,
+		"evaluated code": `function FindProxyForURL(u, h) { return eval("(function () {\n throw new Error('boom');\n })();\n` +
+			comment + `"); }`,
+	} {
+		p, err := compilePAC(script)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		_, err = p.evaluate("http://example.com/", "example.com")
+		if err == nil || !strings.Contains(err.Error(), "boom") {
+			t.Fatalf("%s: %v, want the script's own error", name, err)
+		}
+		if strings.Contains(err.Error(), "read-from-disk.js") {
+			t.Errorf("%s: the source map file was read: %v", name, err)
 		}
 	}
 }

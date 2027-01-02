@@ -93,7 +93,7 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 	if !listedURL(rawURL) {
 		ctx = withoutPrivateHosts(ctx)
 	}
-	via, upstream, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
+	via, upstream, open, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
 	if err != nil {
 		return nil, browserError(rawURL, err, "the browser's filtering proxy could not start")
 	}
@@ -127,14 +127,14 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 			return true
 		}
 		// A verdict holds for the route it was made for.
-		key := hostRoute{u.Hostname(), proxiedURL(u)}
+		key := routeOf(u)
 		if v, ok := hostVerdicts.Load(key); ok {
 			return v.(bool)
 		}
 		// Not ctx: the page is still guarded while it closes, after ctx ends.
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		ok := checkTarget(lookup, key.host, p.config.AllowPrivateIPs, key.proxied) == nil
+		ok := key.check(lookup, p.config.AllowPrivateIPs) == nil
 		hostVerdicts.Store(key, ok)
 		return ok
 	}
@@ -201,7 +201,7 @@ func (p *Pipeline) scrapeWithProfileOnce(ctx context.Context, rawURL string, max
 		},
 		func(e *proto.PageFrameNavigated) bool { return e.Frame.ID == page.FrameID },
 	)
-	if err := page.Navigate(rawURL); err != nil {
+	if err := page.Navigate(open); err != nil {
 		if offList.Load() {
 			return nil, offListError(rawURL, "browser")
 		}

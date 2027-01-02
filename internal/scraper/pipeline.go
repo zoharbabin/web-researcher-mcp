@@ -1,6 +1,7 @@
 package scraper
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -228,6 +229,9 @@ type ScrapeResult struct {
 	// wrapper (e.g. a HuggingFace Space). Unexported: pipeline-internal
 	// provenance, never serialized.
 	iframeCandidates []string
+	// iframeFrom is the address of the document the candidates came from,
+	// after redirects: the page that is answerable for them.
+	iframeFrom string
 	// rawBody is the tier's pre-extraction bytes: the decompressed HTML body
 	// for stealth/html (before extractArticleContent/extractMainContent
 	// strip it down to Content), the downloaded document bytes for
@@ -975,7 +979,9 @@ func (p *Pipeline) followIframeCandidates(ctx context.Context, shell *ScrapeResu
 		}
 		tried++
 		// A public page may not frame a listed internal site into the result.
-		if from, err := url.Parse(shell.URL); err == nil {
+		// The page is the document that named the frame, which after a
+		// redirect is not the address that was asked for.
+		if from, err := url.Parse(cmp.Or(shell.iframeFrom, shell.URL)); err == nil {
 			if to, err := url.Parse(candidate); err == nil && leadsInward(from, to, p.config.AllowPrivateIPs) {
 				continue
 			}
@@ -1232,7 +1238,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	if !listedURL(rawURL) {
 		ctx = withoutPrivateHosts(ctx)
 	}
-	via, upstream, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
+	via, upstream, open, err := browserEgress(p.config.AllowPrivateIPs, rawURL)
 	if err != nil {
 		return nil
 	}
@@ -1254,7 +1260,7 @@ func (p *Pipeline) ExtractLinks(ctx context.Context, rawURL string) []string {
 	}
 	defer guard.close()
 
-	if err := page.Navigate(rawURL); err != nil {
+	if err := page.Navigate(open); err != nil {
 		return nil
 	}
 

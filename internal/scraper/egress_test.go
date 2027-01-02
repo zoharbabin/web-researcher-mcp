@@ -427,6 +427,37 @@ func TestSignInRouteFollowsTheProxyRules(t *testing.T) {
 	}
 }
 
+// A sign-in asked for a site's port 443 is judged by the https route, and the
+// page is opened at its https address: with a proxy for https only, the plain
+// address has another route and is never sent to that proxy.
+func TestSignInAfterAnUpgradeUsesTheHTTPSRoute(t *testing.T) {
+	const proxy = "http://127.0.0.1:9"
+	useNetwork(t, netenv.Options{Getenv: func(k string) string {
+		if k == "HTTPS_PROXY" {
+			return proxy
+		}
+		return ""
+	}})
+	signIns = &signInSites{}
+	t.Cleanup(func() { signIns = &signInSites{} })
+	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: "127.0.0.1:9", Status: http.StatusProxyAuthRequired})
+
+	for asked, want := range map[string]struct{ proxy, open string }{
+		"http://secure.test/docs?q=1":  {proxy, "https://secure.test/docs?q=1"},
+		"https://secure.test/docs":     {proxy, "https://secure.test/docs"},
+		"http://secure.test:8080/docs": {"", "http://secure.test:8080/docs"},
+		"http://other.test/docs":       {"", "http://other.test/docs"},
+	} {
+		gotProxy, gotOpen := signInRoute(asked)
+		if gotProxy != want.proxy || gotOpen != want.open {
+			t.Errorf("%s: proxy %q, opens %q; want %q, %q", asked, gotProxy, gotOpen, want.proxy, want.open)
+		}
+		if _, upstream, open, err := browserEgress(false, asked); want.proxy != "" && (err != nil || upstream != want.proxy || open != want.open) {
+			t.Errorf("%s: the browser's route is %q, opening %q (%v)", asked, upstream, open, err)
+		}
+	}
+}
+
 // Over HTTP the callers are different people: the cookies one scrape is given
 // must not ride on the next.
 func TestIsolatedBrowserScrapesShareNoCookies(t *testing.T) {
@@ -486,6 +517,8 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 		switch r.URL.Path {
 		case "/out-and-back": // to a public site, which sends the request back in
 			http.Redirect(w, r, "http://site.test/redirect", http.StatusFound)
+		case "/out-to-a-frame": // to a public page that frames this site
+			http.Redirect(w, r, "http://site.test/shell", http.StatusFound)
 		case "/embeds": // a public page in a frame
 			_, _ = io.WriteString(w, "<html><body>"+longArticle+`<iframe src="http://site.test/script"></iframe></body></html>`)
 		default:
@@ -519,6 +552,10 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 		case r.URL.Path == "/redirect":
 			http.Redirect(w, r, wikiURL+"/r", http.StatusFound)
 			return
+		case r.URL.Path == "/shell": // a thin page whose frame the pipeline would follow
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = io.WriteString(w, iframeShellHTML("Wrapper", "Above-the-fold blurb.", wikiURL+"/framed"))
+			return
 		case r.URL.Path == "/redirect-far":
 			http.Redirect(w, r, "http://wiki.corp.invalid/r", http.StatusFound)
 			return
@@ -542,7 +579,7 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 	p := NewPipeline(config)
 	defer p.Close()
 
-	for _, path := range []string{"/redirect", "/script", "/frame", "/leave", "/redirect-far", "/script-far", "/leave-far"} {
+	for _, path := range []string{"/redirect", "/script", "/frame", "/shell", "/leave", "/redirect-far", "/script-far", "/leave-far"} {
 		for _, raw := range []bool{false, true} {
 			var res *ScrapeResult
 			if raw {
@@ -578,6 +615,10 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 			t.Errorf("raw=%v: a public site sent the request back to the listed one", raw)
 		}
 	}
+	// Nor to a public page it redirects to that frames the listed site: the
+	// frame belongs to the page that named it, not to the address asked for.
+	_, _ = p.Scrape(context.Background(), wikiURL+"/out-to-a-frame", 5000)
+	_, _ = p.ScrapeRaw(context.Background(), wikiURL+"/out-to-a-frame", 5000)
 	if chromeAvailable() {
 		if _, err := p.scrapeBrowser(context.Background(), wikiURL+"/embeds", 5000, false); err != nil {
 			t.Errorf("a listed page with a public frame: %v", err)
@@ -589,7 +630,7 @@ func TestPublicPagesCannotReachListedHosts(t *testing.T) {
 	defer wikiMu.Unlock()
 	for _, path := range wikiPaths {
 		switch path {
-		case "/r", "/f", "/i", "/s":
+		case "/r", "/f", "/i", "/s", "/framed":
 			t.Errorf("a public page reached the listed site at %s", path)
 		}
 	}

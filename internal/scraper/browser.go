@@ -91,42 +91,54 @@ func getBrowserPool(chromePath string, noSandbox bool, store *chrome.Store, maxP
 
 // browserEgress says how a page at rawURL connects: through the filtering proxy
 // (via), or, where the machine's proxy wants a sign-in from the browser for
-// that site, through that proxy alone (upstream). When the filtering proxy
-// cannot start, the browser is not used at all.
-func browserEgress(allowPrivate bool, rawURL string) (via *egressProxy, upstream string, err error) {
-	if upstream = signInProxy(rawURL); upstream != "" {
-		return nil, upstream, nil
+// that site, through that proxy alone (upstream). open is the address to load,
+// which differs from rawURL only on a sign-in route asked for its https form.
+// When the filtering proxy cannot start, the browser is not used at all.
+func browserEgress(allowPrivate bool, rawURL string) (via *egressProxy, upstream, open string, err error) {
+	if upstream, open = signInRoute(rawURL); upstream != "" {
+		return nil, upstream, open, nil
 	}
 	via, err = egressFor(egressPolicy{allowPrivate: allowPrivate, listedHosts: listedURL(rawURL)})
 	if err != nil {
 		slog.Warn("the browser's filtering proxy could not start", "error", err)
-		return nil, "", err
+		return nil, "", "", err
 	}
-	return via, "", nil
+	return via, "", rawURL, nil
 }
 
 // signInProxy is the proxy the browser signs in to for a page at rawURL, or "".
-// The sign-in was asked for this scheme, host and port, and the network
-// settings still send the page to that proxy.
 func signInProxy(rawURL string) string {
+	proxy, _ := signInRoute(rawURL)
+	return proxy
+}
+
+// signInRoute is the proxy the browser signs in to for a page at rawURL, or "",
+// and the address to open there. The sign-in was asked for this scheme, host
+// and port, and the network settings still send the page to that proxy.
+func signInRoute(rawURL string) (proxy, open string) {
 	u, err := neturl.Parse(rawURL)
 	if err != nil {
-		return ""
+		return "", rawURL
 	}
 	port := u.Port()
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	proxy := signIns.proxyFor(net.JoinHostPort(u.Hostname(), port))
+	proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), port))
 	if proxy == "" && u.Scheme == "http" && u.Port() == "" {
 		// A browser moves a site it knows as https-only there by itself, so
-		// the sign-in was asked for port 443.
-		proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), "443"))
+		// the sign-in was asked for port 443. The page is opened there too:
+		// the settings may send its plain-http address another way.
+		if proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), "443")); proxy != "" {
+			secure := *u
+			secure.Scheme = "https"
+			u = &secure
+		}
 	}
 	if proxy == "" || !onSignInRoute(proxy, u) {
-		return ""
+		return "", rawURL
 	}
-	return proxy
+	return proxy, u.String()
 }
 
 // scopeRoute is where a browser context sends its connections.
@@ -421,19 +433,22 @@ func (p *Pipeline) scrapeBrowser(ctx context.Context, url string, maxLength int,
 	if !listedURL(url) {
 		ctx = withoutPrivateHosts(ctx)
 	}
-	via, upstream, err := browserEgress(p.config.AllowPrivateIPs, url)
+	via, upstream, open, err := browserEgress(p.config.AllowPrivateIPs, url)
 	if err != nil {
 		return nil, browserError(url, err, "the browser's filtering proxy could not start")
 	}
-	result, err := p.scrapeBrowserOnce(ctx, url, maxLength, raw, scopeRoute{via, upstream})
+	result, err := p.scrapeBrowserOnce(ctx, open, maxLength, raw, scopeRoute{via, upstream})
 	// The page that found out the machine's proxy wants a sign-in only the
 	// browser can do gets its second try with the browser signing in itself.
 	// Only a sign-in asked for this page's own host counts: one met on the way
 	// to another site would let any page pick that route.
 	if err != nil && via != nil && ctx.Err() == nil {
-		if upstream = signInProxy(url); upstream != "" {
-			return p.scrapeBrowserOnce(ctx, url, maxLength, raw, scopeRoute{upstream: upstream})
+		if upstream, open = signInRoute(url); upstream != "" {
+			result, err = p.scrapeBrowserOnce(ctx, open, maxLength, raw, scopeRoute{upstream: upstream})
 		}
+	}
+	if result != nil {
+		result.URL = url // the address that was asked for, whichever was opened
 	}
 	return result, err
 }

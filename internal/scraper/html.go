@@ -90,7 +90,16 @@ func (p *Pipeline) scrapeHTML(ctx context.Context, url string, maxLength int, ra
 		return p.scrapeBodyAsPDF(url, body, maxLength, raw, ct)
 	}
 
-	return p.parseHTMLBody(ctx, url, body, ct, maxLength)
+	return p.parseHTMLBody(ctx, url, servedFrom(resp, url), body, ct, maxLength)
+}
+
+// servedFrom is the address a response came from: after redirects, not the
+// one that was asked for.
+func servedFrom(resp *http.Response, asked string) string {
+	if resp.Request == nil || resp.Request.URL == nil {
+		return asked
+	}
+	return resp.Request.URL.String()
 }
 
 // parseHTMLBody parses already-fetched bytes as HTML, extracting the article
@@ -100,8 +109,9 @@ func (p *Pipeline) scrapeHTML(ctx context.Context, url string, maxLength int, ra
 // session/access-gate onto an HTML landing page instead of the claimed document
 // bytes (#631 — nature.com's open-access "download PDF" link 303s through an
 // auth handshake onto the full HTML article), and that HTML deserves real
-// extraction rather than a doomed document parse.
-func (p *Pipeline) parseHTMLBody(ctx context.Context, url string, body []byte, ct string, maxLength int) (*ScrapeResult, error) {
+// extraction rather than a doomed document parse. from is the address that
+// served the bytes: frames in them are resolved against it.
+func (p *Pipeline) parseHTMLBody(ctx context.Context, url, from string, body []byte, ct string, maxLength int) (*ScrapeResult, error) {
 	doc, err := goquery.NewDocumentFromReader(bytes.NewReader(body))
 	if err != nil {
 		return nil, err
@@ -113,7 +123,7 @@ func (p *Pipeline) parseHTMLBody(ctx context.Context, url string, body []byte, c
 	// MUST precede the iframe Remove() below (#399): a cross-origin <iframe src>
 	// carrying the real content (e.g. a HuggingFace Space wrapper) is stripped
 	// by that same call. Capture first.
-	iframes := extractIframeCandidates(doc, url)
+	iframes := extractIframeCandidates(doc, from)
 	// MUST precede the Remove() calls below: JSON-LD, <header> and byline nodes
 	// are stripped by them.
 	meta := extractHTMLMetadata(doc)
@@ -157,6 +167,7 @@ func (p *Pipeline) parseHTMLBody(ctx context.Context, url string, body []byte, c
 		// escalating to the browser tier (see looksLikePartialShell).
 		rawHTMLBytes:     len(body),
 		iframeCandidates: iframes,
+		iframeFrom:       from,
 		// The undecoded HTML body this tier already fetched, before
 		// extractMainContent stripped it down to Content — raw mode returns
 		// this instead of Content once tieredFallback picks a winner.

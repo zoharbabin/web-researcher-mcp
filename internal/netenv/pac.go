@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/parser"
 )
 
 const (
@@ -270,7 +271,12 @@ func filePath(u *url.URL, goos string) string {
 }
 
 func compilePAC(src string) (*pacScript, error) {
-	prog, err := goja.Compile("proxy.pac", pacHelpers+"\n"+src, false)
+	// No source maps: a script must not make this process read a file it names.
+	ast, err := goja.Parse("proxy.pac", pacHelpers+"\n"+src, parser.WithDisableSourceMaps)
+	if err != nil {
+		return nil, fmt.Errorf("pac: %w", err)
+	}
+	prog, err := goja.CompileAST(ast, false)
 	if err != nil {
 		return nil, fmt.Errorf("pac: %w", err)
 	}
@@ -292,6 +298,7 @@ func (p *pacScript) newVM() (v *pacVM, err error) {
 		}
 	}()
 	vm := goja.New()
+	vm.SetParserOptions(parser.WithDisableSourceMaps) // for code the script evaluates itself
 	vm.SetMaxCallStackSize(256)
 	vm.SetTimeSource(func() time.Time { return p.now() })
 	if err := vm.Set("dnsResolve", func(host string) goja.Value {

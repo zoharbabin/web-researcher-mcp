@@ -61,7 +61,7 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 	check := func(u *url.URL) error {
 		// A verdict holds for the route it was made for: a name only the
 		// proxy resolves is fine through the proxy and unknown without it.
-		key := hostRoute{u.Hostname(), proxiedURL(u)}
+		key := routeOf(u)
 		if v, ok := seen.Load(key); ok {
 			err, _ := v.(error)
 			return err
@@ -69,7 +69,7 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 		// Not ctx: the page is still guarded while it closes, after ctx ends.
 		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		err := checkTarget(lookup, key.host, p.config.AllowPrivateIPs, key.proxied)
+		err := key.check(lookup, p.config.AllowPrivateIPs)
 		seen.Store(key, err)
 		return err
 	}
@@ -124,12 +124,6 @@ func (p *Pipeline) guardPage(ctx context.Context, page *rod.Page, route scopeRou
 	}
 	g.stop = func() { stopFrames(); stop() }
 	return g, nil
-}
-
-// hostRoute is a host and whether requests for it go to a proxy first.
-type hostRoute struct {
-	host    string
-	proxied bool
 }
 
 // onSignInRoute reports whether the machine's network settings send u to

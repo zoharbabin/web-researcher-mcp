@@ -241,7 +241,11 @@ func TestSlowDNSAnswerIsStillUsed(t *testing.T) {
 // for the second, so the check is made for the URL, not the host alone.
 func TestBrowserTargetIsCheckedForItsOwnRoute(t *testing.T) {
 	pacFile := filepath.Join(t.TempDir(), "proxy.pac")
-	script := `function FindProxyForURL(u, h) { return u.indexOf("/reports/") > 0 ? "PROXY 127.0.0.1:9" : "DIRECT"; }`
+	script := `function FindProxyForURL(u, h) {
+		if (u.indexOf("/reports/") > 0) return "PROXY 127.0.0.1:9";
+		if (u.indexOf("/either/") > 0) return "DIRECT; PROXY 127.0.0.1:9";
+		return "DIRECT";
+	}`
 	if err := os.WriteFile(pacFile, []byte(script), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +268,14 @@ func TestBrowserTargetIsCheckedForItsOwnRoute(t *testing.T) {
 	}
 	if err := check("http://only-the-proxy.test/reports/q3"); err != nil {
 		t.Errorf("a URL the script sends to the proxy: %v", err)
+	}
+	// Direct first, the proxy second: the name is left for the proxy, but a
+	// name no proxy may be asked for is still refused.
+	if err := check("http://only-the-proxy.test/either/q3"); err != nil {
+		t.Errorf("a URL the script sends to the proxy second: %v", err)
+	}
+	if err := check("http://intranet/either/q3"); err == nil {
+		t.Error("a single-label name passed with the proxy second")
 	}
 	if err := check("http://only-the-proxy.test/home"); err == nil {
 		t.Error("a URL the script sends direct passed though its name does not resolve")

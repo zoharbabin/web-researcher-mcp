@@ -75,7 +75,8 @@ func (p *Pipeline) scrapeStealth(ctx context.Context, url string, maxLength int,
 	sd := extractStructuredData(doc)
 	// Capture cross-origin iframe candidates (#399) BEFORE extractArticleContent
 	// strips <iframe> — same precedent as structured data above.
-	iframes := extractIframeCandidates(doc, url)
+	from := servedFrom(resp, url)
+	iframes := extractIframeCandidates(doc, from)
 	// Capture author, site name and publish date BEFORE extractArticleContent
 	// strips <script>, <header> and other nodes they live in. Same extractor as
 	// the html tier.
@@ -134,6 +135,7 @@ func (p *Pipeline) scrapeStealth(ctx context.Context, url string, maxLength int,
 		// escalating to the browser tier (see looksLikePartialShell).
 		rawHTMLBytes:     len(body),
 		iframeCandidates: iframes,
+		iframeFrom:       from,
 		// The undecoded HTML body this tier already fetched, before
 		// extractArticleContent stripped it down to Content — raw mode
 		// returns this instead of Content once tieredFallback picks a winner.

@@ -159,9 +159,38 @@ func proxiedURL(u *url.URL) bool {
 	return netenv.Default().Proxied(u.Hostname())
 }
 
+// hostRoute is a host and how the browser's requests for it leave: to a proxy
+// first, or to one only after a direct connection fails.
+type hostRoute struct {
+	host    string
+	proxied bool
+	later   bool
+}
+
+// routeOf is the route of the browser's request for u.
+func routeOf(u *url.URL) hostRoute {
+	r := hostRoute{host: u.Hostname(), proxied: proxiedURL(u)}
+	if !r.proxied && (u.Scheme == "http" || u.Scheme == "https") {
+		r.later = netenv.Default().MayProxy(u)
+	}
+	return r
+}
+
+// check is checkTarget for the route. Where a proxy comes after a direct
+// connection, a name this machine cannot resolve is left to that proxy: the
+// filtering proxy tries each route in turn and checks the name again there.
+// A refusal stands.
+func (r hostRoute) check(ctx context.Context, allowPrivate bool) error {
+	err := checkTarget(ctx, r.host, allowPrivate, r.proxied)
+	if err == nil || !r.later || errors.Is(err, ErrSSRFBlocked) {
+		return err
+	}
+	return checkTarget(ctx, r.host, allowPrivate, true)
+}
+
 // validateURLTarget is validateTarget for a URL the browser will request.
 func validateURLTarget(ctx context.Context, u *url.URL, allowPrivate bool) error {
-	return checkTarget(ctx, u.Hostname(), allowPrivate, proxiedURL(u))
+	return routeOf(u).check(ctx, allowPrivate)
 }
 
 // ValidateTarget is validateTarget for callers that drive a browser themselves.
