@@ -1483,3 +1483,46 @@ func TestPACLoadFailureIsNamedInFixedWords(t *testing.T) {
 		}
 	}
 }
+
+// One Proxy-Authenticate field can name several sign-in methods.
+func TestSignInOffersReadsEveryMethod(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		fields  []string
+		browser bool
+	}{
+		"one field, two methods":  {[]string{`Basic realm="corp", Negotiate`}, true},
+		"two fields":              {[]string{`Basic realm="corp"`, "NTLM"}, true},
+		"a comma inside a realm":  {[]string{`Basic realm="a, Negotiate \" b", charset="UTF-8"`}, false},
+		"settings after a method": {[]string{`Digest realm="x", qop="auth", nonce="n", NTLM`}, true},
+		"name and password only":  {[]string{`Basic realm="corp"`}, false},
+		"nothing offered":         {nil, false},
+	} {
+		h := http.Header{}
+		for _, f := range c.fields {
+			h.Add("Proxy-Authenticate", f)
+		}
+		refusal := &ProxyError{Status: http.StatusProxyAuthRequired, Offers: signInOffers(h)}
+		if got := refusal.BrowserSignIn(); got != c.browser {
+			t.Errorf("%s: offers %v, browser sign-in = %v", name, refusal.Offers, got)
+		}
+	}
+}
+
+// A PAC address on disk is read only if it is a regular file: a pipe or a
+// device could hold the read forever.
+func TestPACFileMustBeARegularFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	_, err := loadPAC(context.Background(), "file://"+filepath.ToSlash(dir), nil)
+	if !errors.Is(err, errPACNotAFile) {
+		t.Fatalf("a folder as the script: %v", err)
+	}
+	script := filepath.Join(dir, "proxy.pac")
+	if err := os.WriteFile(script, []byte(`function FindProxyForURL() { return "DIRECT"; }`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadPAC(context.Background(), "file://"+filepath.ToSlash(script), nil); err != nil {
+		t.Fatalf("a regular file: %v", err)
+	}
+}

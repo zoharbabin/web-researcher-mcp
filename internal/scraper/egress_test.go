@@ -249,7 +249,7 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 	for _, method := range []string{http.MethodConnect, http.MethodGet} {
 		rec := ask(method)
 		// The sign-in is recorded for the address that met it, and no other.
-		addr, other := "site.test:80", "site.test:443"
+		addr, other := "http://site.test:80", "https://site.test:443"
 		if method == http.MethodConnect {
 			addr, other = other, addr
 		}
@@ -259,7 +259,12 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 		if got := signIns.proxyFor(other); got != "" {
 			t.Errorf("%s: the sign-in for %s also opened %s (%q)", method, addr, other, got)
 		}
-		if got := signIns.proxyFor("other.test:80"); got != "" {
+		// Nor the other kind of page on the same port.
+		twin := strings.NewReplacer("http://", "https://", "https://", "http://").Replace(addr)
+		if got := signIns.proxyFor(twin); got != "" {
+			t.Errorf("%s: the sign-in for %s also opened %s (%q)", method, addr, twin, got)
+		}
+		if got := signIns.proxyFor("http://other.test:80"); got != "" {
 			t.Errorf("%s: a site that met no sign-in is treated as one that did (%q)", method, got)
 		}
 	}
@@ -267,7 +272,7 @@ func TestUnanswerableProxySignInGoesNative(t *testing.T) {
 	proxyURL, now = "", now.Add(time.Minute)
 	mu.Unlock()
 	netenv.Default().RootCAs() // any read notices the change
-	if got := signIns.proxyFor("site.test:80"); got != "" {
+	if got := signIns.proxyFor("http://site.test:80"); got != "" {
 		t.Errorf("still signing in to %q after the settings changed", got)
 	}
 }
@@ -359,7 +364,7 @@ func TestBrowserSignInKeepsEverythingOnTheProxy(t *testing.T) {
 	}
 
 	// Another site is not affected: it still goes through the filtering proxy.
-	if got := signIns.proxyFor("other.test:80"); got != "" {
+	if got := signIns.proxyFor("http://other.test:80"); got != "" {
 		t.Fatalf("other.test is treated as a sign-in site (%q)", got)
 	}
 	if res, err := p.scrapeBrowser(context.Background(), "http://other.test/", 5000, false); err != nil || res == nil {
@@ -440,7 +445,7 @@ func TestSignInRouteFollowsTheProxyRules(t *testing.T) {
 
 	// A browser moves an http address of an https-only site to port 443 by
 	// itself, so that is where the sign-in was asked for.
-	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: strings.TrimPrefix(upstream.URL, "http://"), Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
+	signIns.add("https://secure.test:443", &netenv.ProxyError{Proxy: strings.TrimPrefix(upstream.URL, "http://"), Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
 	if got := signInProxy("http://secure.test/"); got != upstream.URL {
 		t.Errorf("http://secure.test/ got %q, want the sign-in route opened for its port 443", got)
 	}
@@ -462,7 +467,7 @@ func TestSignInAfterAnUpgradeUsesTheHTTPSRoute(t *testing.T) {
 	}})
 	signIns = &signInSites{}
 	t.Cleanup(func() { signIns = &signInSites{} })
-	signIns.add("secure.test:443", &netenv.ProxyError{Proxy: "127.0.0.1:9", Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
+	signIns.add("https://secure.test:443", &netenv.ProxyError{Proxy: "127.0.0.1:9", Status: http.StatusProxyAuthRequired, Offers: []string{"negotiate"}})
 
 	for asked, want := range map[string]struct{ proxy, open string }{
 		"http://secure.test/docs?q=1":  {proxy, "https://secure.test/docs?q=1"},
@@ -809,7 +814,7 @@ new WebSocket("ws://169.254.169.254/meta");</script></body></html>`)
 	if loads.Load() != 1 {
 		t.Errorf("the page was loaded %d times, want once", loads.Load())
 	}
-	if got := signIns.proxyFor("hostile.test:80"); got != "" {
+	if got := signIns.proxyFor("http://hostile.test:80"); got != "" {
 		t.Errorf("hostile.test was recorded as a sign-in site (%q)", got)
 	}
 	mu.Lock()

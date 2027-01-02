@@ -208,11 +208,27 @@ func loadPAC(ctx context.Context, rawURL string, roots *x509.CertPool) (*pacScri
 	if err != nil {
 		return nil, errors.New("pac: the address is not a valid URL")
 	}
-	var body io.ReadCloser
+	var src []byte
 	switch u.Scheme {
 	case "file":
-		if body, err = os.Open(filePath(u, runtime.GOOS)); err != nil {
-			return nil, fmt.Errorf("pac: %w", err)
+		// Off this goroutine: a file on a network share that stopped answering
+		// can hang the read, and the time limit has to hold for it too.
+		type read struct {
+			src []byte
+			err error
+		}
+		done := make(chan read, 1)
+		go func() {
+			src, err := readPACFile(filePath(u, runtime.GOOS))
+			done <- read{src, err}
+		}()
+		select {
+		case got := <-done:
+			if src, err = got.src, got.err; err != nil {
+				return nil, fmt.Errorf("pac: %w", err)
+			}
+		case <-ctx.Done():
+			return nil, fmt.Errorf("pac: %w", ctx.Err())
 		}
 	case "http", "https":
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
@@ -228,18 +244,15 @@ func loadPAC(ctx context.Context, rawURL string, roots *x509.CertPool) (*pacScri
 			}
 			return nil, fmt.Errorf("pac: %s: %w", u.Host, err)
 		}
+		defer func() { _ = resp.Body.Close() }()
 		if resp.StatusCode != http.StatusOK {
-			_ = resp.Body.Close()
 			return nil, pacStatus(resp.StatusCode)
 		}
-		body = resp.Body
+		if src, err = io.ReadAll(io.LimitReader(resp.Body, pacMaxBytes)); err != nil {
+			return nil, fmt.Errorf("pac: %w", err)
+		}
 	default:
 		return nil, fmt.Errorf("pac: unsupported scheme %q", u.Scheme)
-	}
-	defer func() { _ = body.Close() }()
-	src, err := io.ReadAll(io.LimitReader(body, pacMaxBytes))
-	if err != nil {
-		return nil, fmt.Errorf("pac: %w", err)
 	}
 	if !utf8.Valid(src) { // older scripts carry Latin-1 comments
 		runes := make([]rune, len(src))
@@ -253,6 +266,27 @@ func loadPAC(ctx context.Context, rawURL string, roots *x509.CertPool) (*pacScri
 		return nil, fmt.Errorf("%w: %w", errPACScript, err)
 	}
 	return script, nil
+}
+
+// errPACNotAFile marks a PAC address that names a pipe, a device or a folder.
+var errPACNotAFile = errors.New("pac: the address does not name a regular file")
+
+// readPACFile reads a script on disk. Only a regular file is read: a pipe or a
+// device could hold the read forever.
+func readPACFile(path string) ([]byte, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errPACNotAFile
+	}
+	f, err := os.Open(path) // #nosec G304 -- the path is the OS proxy setting
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return io.ReadAll(io.LimitReader(f, pacMaxBytes))
 }
 
 // errPACScript marks a script that was read and does not run.
@@ -282,6 +316,8 @@ func pacLoadFailure(err error) string {
 		return "the server's name was not found"
 	case errors.Is(err, os.ErrNotExist):
 		return "the file was not found"
+	case errors.Is(err, errPACNotAFile):
+		return "the address does not name a regular file"
 	case errors.As(err, &timeout) && timeout.Timeout():
 		return "timed out"
 	}

@@ -198,7 +198,7 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 
 		// A name is looked up at outside services. The name of an internal
 		// site (ALLOW_PRIVATE_HOSTS) stays inside, so it has to come as a URL.
-		if named := canonicalDomain(input.CompanyName); input.URL == "" && named != "" && scraper.ListedURL("https://"+named) {
+		if input.URL == "" && listedName(input.CompanyName) {
 			return toolError("company_name is an internal site (ALLOW_PRIVATE_HOSTS). Pass its address in url to research it."), nil, nil
 		}
 
@@ -295,7 +295,8 @@ func registerBrandResearch(srv *mcp.Server, deps Dependencies) {
 
 		// Tier 5: Web search (depth == full only).
 		// Run BEFORE the suggestion block so that GuidelinesURL set here is visible.
-		if depth == "full" {
+		// Not for a listed internal site: the search would carry its name out.
+		if depth == "full" && !listed {
 			if src := searchBrandGuidelines(ctx, deps, companyName, domain, result, &mu); src != nil {
 				mu.Lock()
 				result.Sources = append(result.Sources, *src)
@@ -349,13 +350,40 @@ func listedBrandSite(callerURL, domain string) (listed, named bool) {
 	return true, scraper.ListedURL(callerURL)
 }
 
+// listedName reports a company name that is the host name of a listed internal
+// site, as written or in the shortened form a lookup would settle on.
+func listedName(name string) bool {
+	if short := canonicalDomain(name); short != "" && scraper.ListedURL("https://"+short) {
+		return true
+	}
+	return listedHost(name) != ""
+}
+
+// listedHost is the host of a URL the caller gave, when that host is listed
+// as written, or "". An IP address is not a brand's site.
+func listedHost(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if !strings.Contains(raw, "://") {
+		raw = "https://" + raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || net.ParseIP(u.Hostname()) != nil || !scraper.ListedURL(raw) {
+		return ""
+	}
+	return strings.ToLower(u.Hostname())
+}
+
 func resolveBrandDomain(ctx context.Context, deps Dependencies, rawURL, companyName string) (domain, name string, err error) {
 	if rawURL != "" {
-		domain = canonicalDomain(rawURL)
-		if domain == "" {
-			return "", "", fmt.Errorf("invalid URL: %q", rawURL)
+		// A listed internal site is researched under the name the caller gave.
+		// Shortened, it would be another site, and one that is not listed.
+		if domain = listedHost(rawURL); domain == "" {
+			domain = canonicalDomain(rawURL)
+			if domain == "" {
+				return "", "", fmt.Errorf("invalid URL: %q", rawURL)
+			}
+			domain = rootDomain(domain)
 		}
-		domain = rootDomain(domain)
 		if companyName != "" {
 			name = companyName
 		} else {

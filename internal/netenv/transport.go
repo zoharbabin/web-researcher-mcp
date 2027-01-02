@@ -377,11 +377,28 @@ func (e *ProxyError) BrowserSignIn() bool {
 		(slices.Contains(e.Offers, "ntlm") || slices.Contains(e.Offers, "negotiate"))
 }
 
-// signInOffers reads the methods from a proxy's 407.
+// signInOffers reads the methods from a proxy's 407. One header field can
+// name several, separated by commas, and so are the settings of each: a part
+// that starts with name=value is a setting, any other starts a method.
 func signInOffers(h http.Header) (out []string) {
-	for _, v := range h.Values("Proxy-Authenticate") {
-		if method, _, _ := strings.Cut(strings.TrimSpace(v), " "); method != "" {
-			out = append(out, strings.ToLower(method))
+	for _, field := range h.Values("Proxy-Authenticate") {
+		quoted, start := false, 0
+		for i := 0; i <= len(field); i++ {
+			switch {
+			case i < len(field) && field[i] == '\\' && quoted:
+				i++ // an escaped character inside a quoted setting
+				continue
+			case i < len(field) && field[i] == '"':
+				quoted = !quoted
+				continue
+			case i < len(field) && (field[i] != ',' || quoted):
+				continue
+			}
+			first, _, _ := strings.Cut(strings.TrimSpace(field[start:i]), " ")
+			if first != "" && !strings.Contains(first, "=") {
+				out = append(out, strings.ToLower(first))
+			}
+			start = i + 1
 		}
 	}
 	return out

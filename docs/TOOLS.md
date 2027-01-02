@@ -1788,7 +1788,7 @@ Use `brand_research` when you need structured brand JSON. Use `brand-guidelines`
 
 | Field | Type | Required | Default | Description |
 |-------|------|----------|---------|-------------|
-| `url` | string | no* | — | Domain or URL (e.g. `kaltura.com`, `https://kaltura.com`). Preferred when both are supplied. |
+| `url` | string | no* | — | Domain or URL (e.g. `kaltura.com`, `https://kaltura.com`). Preferred when both are supplied. An internal site (`ALLOW_PRIVATE_HOSTS`) is researched from its own pages only: BrandFetch and the `full` web search are skipped, so its name stays inside. |
 | `company_name` | string | no* | — | Company name used to resolve domain when `url` is omitted. The host name of an internal site (`ALLOW_PRIVATE_HOSTS`) is refused here: pass it in `url`. |
 | `depth` | string | no | `standard` | `quick` (meta only, ~1–2s), `standard` (adds brand-page probe, ~3–6s), `full` (adds web search, ~8–15s). |
 | `include_design_tokens` | bool | no | false | When true, include W3C DTCG `design_tokens` object for Style Dictionary / Tokens Studio / Figma Variables. |

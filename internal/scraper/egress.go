@@ -43,7 +43,7 @@ var (
 	signIns  = &signInSites{}
 )
 
-// signInSites holds the addresses (host:port) for which the machine's proxy
+// signInSites holds the addresses (scheme://host:port) for which the machine's proxy
 // asked for a sign-in only the browser itself might manage (NTLM, Kerberos),
 // with the proxy that asked. A page at such an address is loaded with the
 // browser talking to that proxy, and to nothing else. The list is emptied when
@@ -51,7 +51,7 @@ var (
 type signInSites struct {
 	mu    sync.Mutex
 	at    networkState
-	proxy map[string]string // host:port -> proxy, as Chromium's proxy-server setting
+	proxy map[string]string // scheme://host:port -> proxy, as Chromium's proxy-server setting
 }
 
 // add records err if it is such a refusal for addr. A proxy that asks for a
@@ -241,13 +241,15 @@ func (e *egressProxy) confirmSignIn(r *http.Request) {
 		_ = conn.Close()
 		return
 	}
-	signIns.add(addr, err)
+	signIns.add("http://"+addr, err)
 }
 
 func (e *egressProxy) tunnel(w http.ResponseWriter, r *http.Request) {
 	upstream, err := e.transport.DialTunnel(r.Context(), r.Host)
 	if err != nil {
-		signIns.add(r.Host, err)
+		// A tunnel carries a secure page. A sign-in asked for it says nothing
+		// about a plain-HTTP page on the same port.
+		signIns.add("https://"+r.Host, err)
 		e.fail(w, err)
 		return
 	}

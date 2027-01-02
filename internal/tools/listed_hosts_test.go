@@ -353,16 +353,37 @@ func TestListedBrandSiteIsNotSentToBrandFetch(t *testing.T) {
 	deps := setupTestDeps()
 	deps.BrandFetchAPIKey = "test-key"
 	deps.Scraper = scraper.NewPipeline(scraper.PipelineConfig{ChromePath: scraper.ChromeDisabled})
-	deps.Search = &mockProviderWithURL{url: "https://example.com/"}
+	engine := &countedSearch{mockProviderWithURL: mockProviderWithURL{url: "https://example.com/"}}
+	deps.Search = engine
 	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 4})
 
-	callTool(t, deps, "brand_research", map[string]any{"url": "https://wiki.corp.invalid"})
-	if n := asked.Load(); n != 0 {
-		t.Errorf("BrandFetch got %d requests about a listed site", n)
+	// Neither is the search engine asked, which would get the site's name.
+	callTool(t, deps, "brand_research", map[string]any{"url": "https://wiki.corp.invalid", "depth": "full"})
+	if n, searched := asked.Load(), engine.asked.Load(); n != 0 || searched != 0 {
+		t.Errorf("a listed site: BrandFetch got %d requests, the search engine %d", n, searched)
 	}
-	callTool(t, deps, "brand_research", map[string]any{"url": "https://acme.invalid"})
-	if asked.Load() == 0 {
-		t.Error("BrandFetch was not asked about a public site")
+	callTool(t, deps, "brand_research", map[string]any{"url": "https://acme.invalid", "depth": "full"})
+	if asked.Load() == 0 || engine.asked.Load() == 0 {
+		t.Errorf("a public site: BrandFetch got %d requests, the search engine %d", asked.Load(), engine.asked.Load())
+	}
+}
+
+// A listed site is researched under the name the caller gave. The shortened
+// form the tool uses for public sites would be another site.
+func TestListedBrandSiteKeepsItsFullName(t *testing.T) {
+	if err := scraper.SetPrivateHosts([]string{"brand.corp.invalid", "intranet"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = scraper.SetPrivateHosts(nil) })
+	for caller, want := range map[string]string{
+		"https://brand.corp.invalid/kit": "brand.corp.invalid", // listed: kept
+		"http://intranet/":               "intranet",
+		"https://brand.example.com/kit":  "example.com", // public: shortened as before
+	} {
+		domain, _, err := resolveBrandDomain(context.Background(), setupTestDeps(), caller, "")
+		if err != nil || domain != want {
+			t.Errorf("%s: domain %q, %v, want %q", caller, domain, err, want)
+		}
 	}
 }
 
@@ -389,7 +410,10 @@ func TestListedHostNameIsNotLookedUpAsACompanyName(t *testing.T) {
 	deps.Scraper = scraper.NewPipeline(scraper.PipelineConfig{ChromePath: scraper.ChromeDisabled})
 	deps.Cache = cache.NewMemory(cache.MemoryConfig{MaxSizeMB: 4})
 
-	for _, name := range []string{"wiki.corp.invalid", "https://www.wiki.corp.invalid/brand"} {
+	if err := scraper.SetPrivateHosts([]string{"wiki.corp.invalid", "intranet", "www.portal.invalid"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"wiki.corp.invalid", "https://www.wiki.corp.invalid/brand", "intranet", "www.portal.invalid"} {
 		_, res := callTool(t, deps, "brand_research", map[string]any{"company_name": name})
 		if out, _ := json.Marshal(res); !res.IsError || !strings.Contains(string(out), "url") {
 			t.Errorf("%s as a company name: %s", name, out)

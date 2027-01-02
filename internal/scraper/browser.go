@@ -124,12 +124,12 @@ func signInRoute(rawURL string) (proxy, open string) {
 	if port == "" {
 		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
 	}
-	proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), port))
+	proxy = signIns.proxyFor(u.Scheme + "://" + net.JoinHostPort(u.Hostname(), port))
 	if proxy == "" && u.Scheme == "http" && u.Port() == "" {
 		// A browser moves a site it knows as https-only there by itself, so
 		// the sign-in was asked for port 443. The page is opened there too:
 		// the settings may send its plain-http address another way.
-		if proxy = signIns.proxyFor(net.JoinHostPort(u.Hostname(), "443")); proxy != "" {
+		if proxy = signIns.proxyFor("https://" + net.JoinHostPort(u.Hostname(), "443")); proxy != "" {
 			secure := *u
 			secure.Scheme = "https"
 			u = &secure
