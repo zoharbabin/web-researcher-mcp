@@ -104,3 +104,33 @@ func TestLateOutcomeLeavesARecoveryProbeAlone(t *testing.T) {
 		}
 	}
 }
+
+// Admission and the mark are one step: the mark is of the cycle the call was
+// admitted in, so its outcome cannot count for a later one.
+func TestAdmitMarksTheCycleItAdmittedIn(t *testing.T) {
+	t.Parallel()
+	b := New(Config{FailureThreshold: 1, ResetTimeout: 3600})
+	early, admitted := b.Admit()
+	if !admitted {
+		t.Fatal("a closed breaker should admit a call")
+	}
+	b.Record(b.Mark(), errors.New("down"))
+	if _, admitted := b.Admit(); admitted {
+		t.Fatal("an open breaker admitted a call")
+	}
+	b.mu.Lock()
+	b.lastFailure = time.Now().Add(-2 * time.Hour)
+	b.mu.Unlock()
+	probe, admitted := b.Admit()
+	if !admitted || probe == early {
+		t.Fatalf("the recovery probe: admitted %v, same mark as the earlier call %v", admitted, probe == early)
+	}
+	b.Record(early, nil)
+	if got := b.State(); got != StateHalfOpen {
+		t.Errorf("the earlier call decided the recovery: state %v", got)
+	}
+	b.Record(probe, nil)
+	if got := b.State(); got != StateClosed {
+		t.Errorf("the probe's success did not close the breaker: state %v", got)
+	}
+}

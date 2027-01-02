@@ -220,7 +220,8 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpWeb, priority[i-1], name, "circuit_open")
 			}
@@ -234,7 +235,6 @@ func (r *Router) Web(ctx context.Context, params WebSearchParams) ([]SearchResul
 			providerParams.NumResults = fetchCap
 		}
 
-		began := r.mark(name)
 		results, err := p.Web(ctx, providerParams)
 		if err == nil {
 			if r.thinThreshold > 0 && len(results) <= r.thinThreshold {
@@ -280,7 +280,8 @@ func (r *Router) Images(ctx context.Context, params ImageSearchParams) ([]ImageR
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpImages, priority[i-1], name, "circuit_open")
 			}
@@ -288,7 +289,6 @@ func (r *Router) Images(ctx context.Context, params ImageSearchParams) ([]ImageR
 			continue
 		}
 
-		began := r.mark(name)
 		results, err := p.Images(ctx, params)
 		if err == nil {
 			r.recordSuccess(name, began)
@@ -325,7 +325,8 @@ func (r *Router) News(ctx context.Context, params NewsSearchParams) ([]NewsResul
 			continue
 		}
 		trace.attempt(name)
-		if !r.isHealthy(name) {
+		began, admitted := r.admit(name)
+		if !admitted {
 			if i > 0 {
 				r.notifyFallback(OpNews, priority[i-1], name, "circuit_open")
 			}
@@ -333,7 +334,6 @@ func (r *Router) News(ctx context.Context, params NewsSearchParams) ([]NewsResul
 			continue
 		}
 
-		began := r.mark(name)
 		results, err := p.News(ctx, params)
 		if err == nil {
 			r.recordSuccess(name, began)
@@ -372,7 +372,8 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 				continue
 			}
 			trace.attempt(name)
-			if !r.isHealthy(name) {
+			began, admitted := r.admit(name)
+			if !admitted {
 				trace.fellBack(FallbackReasonCircuitOpen)
 				continue
 			}
@@ -382,7 +383,6 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 					continue
 				}
 			}
-			began := r.mark(name)
 			results, err := ps.Patents(ctx, params)
 			if err == nil {
 				r.recordSuccess(name, began)
@@ -411,18 +411,18 @@ func (r *Router) Patents(ctx context.Context, params PatentSearchParams) ([]Pate
 		trace.attempt(name)
 		// Ready(), not State()==Open: a passive State() read never performs
 		// the Open->HalfOpen transition (#469).
-		if hasBrk && !breaker.Ready() {
-			trace.fellBack(FallbackReasonCircuitOpen)
-			continue
+		var began circuit.Mark
+		if hasBrk {
+			var admitted bool
+			if began, admitted = breaker.Admit(); !admitted {
+				trace.fellBack(FallbackReasonCircuitOpen)
+				continue
+			}
 		}
 		if !pp.Metadata().MatchesRegion(params.PatentOffice) {
 			continue
 		}
 
-		var began circuit.Mark
-		if hasBrk {
-			began = breaker.Mark()
-		}
 		results, err := pp.Patents(ctx, params)
 		if err == nil {
 			if hasBrk {
@@ -515,15 +515,15 @@ func (r *Router) Scholarly(ctx context.Context, params AcademicSearchParams) ([]
 		trace.attempt(name)
 		// Ready(), not State()==Open: a passive State() read never performs
 		// the Open->HalfOpen transition (#469).
-		if hasBrk && !breaker.Ready() {
-			trace.fellBack(FallbackReasonCircuitOpen)
-			continue
-		}
-
 		var began circuit.Mark
 		if hasBrk {
-			began = breaker.Mark()
+			var admitted bool
+			if began, admitted = breaker.Admit(); !admitted {
+				trace.fellBack(FallbackReasonCircuitOpen)
+				continue
+			}
 		}
+
 		results, err := ap.Scholarly(ctx, params)
 		if err == nil {
 			if hasBrk {
@@ -676,17 +676,17 @@ func (r *Router) isHealthy(name string) bool {
 	return breaker.Ready()
 }
 
-// mark is where a call to the provider starts for its breaker. Take it before
-// the call: an outcome that arrives after a network change, or after the
-// breaker opened, is then dropped.
-func (r *Router) mark(name string) circuit.Mark {
+// admit reports whether the provider's breaker lets a call start, and where
+// the call starts for it. Give the mark back with the outcome: one that
+// arrives after a network change, or after the breaker opened, is dropped.
+func (r *Router) admit(name string) (circuit.Mark, bool) {
 	r.mu.RLock()
 	breaker, ok := r.breakers[name]
 	r.mu.RUnlock()
 	if !ok {
-		return circuit.Mark{}
+		return circuit.Mark{}, false
 	}
-	return breaker.Mark()
+	return breaker.Admit()
 }
 
 func (r *Router) recordSuccess(name string, began circuit.Mark) {

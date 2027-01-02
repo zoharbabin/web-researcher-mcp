@@ -1,6 +1,7 @@
 package netenv
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -215,6 +216,55 @@ func TestRemovedSystemBundleIsNoLongerTrusted(t *testing.T) {
 	rt.CloseIdleConnections()
 	if _, err := get(t, rt, "https://example.com/"); err == nil {
 		t.Fatal("a CA whose bundle was removed is still trusted")
+	}
+}
+
+// A bundle swapped for another of the same size, with its time kept, is read
+// as the change it is: the CA that left it is no longer trusted.
+func TestSwappedBundleOfTheSameSizeIsReadAgain(t *testing.T) {
+	t.Parallel()
+	srv, caFile := origin(t)
+	trusted, err := os.ReadFile(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := anotherCA(t)
+	// Both padded to one length: blank lines after a PEM block change nothing.
+	size := max(len(trusted), len(other))
+	pad := func(pem []byte) []byte {
+		return append(append([]byte{}, pem...), bytes.Repeat([]byte("\n"), size-len(pem))...)
+	}
+	if err := os.WriteFile(caFile, pad(trusted), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	box := newMachine()
+	m := New(Options{
+		Getenv:    func(string) string { return "" },
+		Now:       func() time.Time { box.mu.Lock(); defer box.mu.Unlock(); return box.now },
+		BaseRoots: x509.NewCertPool(),
+		SystemCA:  func() []string { return []string{caFile} },
+	})
+	rt := NewTransport(TransportOptions{Manager: m, Dial: dialTo(srv)})
+	if got, err := get(t, rt, "https://example.com/"); got != "origin" {
+		t.Fatalf("with the CA in the bundle: %q, %v", got, err)
+	}
+	if err := os.WriteFile(caFile, pad(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(caFile, before.ModTime(), before.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if after, err := os.Stat(caFile); err != nil || after.Size() != before.Size() || !after.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("the swapped bundle should keep its size and time: %v", err)
+	}
+	box.advance(checkEvery + time.Second)
+	rt.CloseIdleConnections()
+	if _, err := get(t, rt, "https://example.com/"); err == nil {
+		t.Fatal("a CA that was swapped out of the bundle is still trusted")
 	}
 }
 

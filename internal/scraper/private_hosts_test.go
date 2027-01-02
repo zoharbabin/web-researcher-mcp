@@ -137,3 +137,25 @@ func TestPrivateHostHint(t *testing.T) {
 		t.Error("hint on an unrelated refusal")
 	}
 }
+
+// A scrape that starts on a public address hands every tier and extractor a
+// context that is closed to listed hosts. One that starts on a listed host
+// keeps them open.
+func TestScrapeFromAPublicAddressStaysPublic(t *testing.T) {
+	listPrivate(t, "wiki.corp.example")
+	p := NewPipeline(PipelineConfig{ChromePath: chromeDisabled})
+	defer p.Close()
+	for start, want := range map[string]bool{
+		"https://public.example/page":    false,
+		"https://wiki.corp.example/page": true,
+	} {
+		var open bool
+		_, _ = p.withTotalDeadline(context.Background(), start, func(ctx context.Context) (*ScrapeResult, error) {
+			open = privateHostsOpen(ctx, "wiki.corp.example")
+			return &ScrapeResult{}, nil
+		})
+		if open != want {
+			t.Errorf("a scrape of %s: listed hosts open = %v, want %v", start, open, want)
+		}
+	}
+}

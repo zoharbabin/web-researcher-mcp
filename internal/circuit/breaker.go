@@ -108,24 +108,38 @@ func New(cfg Config) *Breaker {
 }
 
 func (b *Breaker) Execute(fn func() error) error {
-	if !b.allowRequest() {
+	mark, admitted := b.Admit()
+	if !admitted {
 		if b.name != "" {
 			return fmt.Errorf("%s: %w", b.name, ErrCircuitOpen)
 		}
 		return ErrCircuitOpen
 	}
-	mark := b.Mark()
 	err := fn()
 	b.Record(mark, err)
 	return err
 }
 
 // Mark is where a call starts. Take it before the call and give it to Record
-// with the outcome.
+// with the outcome. A caller that also asks whether the call may start uses
+// Admit, which does both at once.
 func (b *Breaker) Mark() Mark {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return Mark{b.epoch, b.opened}
+}
+
+// Admit reports whether a call may start, as Ready does, and where it starts.
+// Both are read in one step: a call admitted just before the breaker opens
+// must not get the mark of the cycle that follows.
+func (b *Breaker) Admit() (Mark, bool) {
+	if b.config.Epoch != nil {
+		// Read outside the lock: it may take a moment.
+		b.moveTo(b.config.Epoch())
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return Mark{b.epoch, b.opened}, b.allowLocked()
 }
 
 // Record counts the outcome of a call that began at mark. An outcome from
@@ -161,20 +175,13 @@ func (b *Breaker) Record(mark Mark, err error) {
 // tripped breaker permanently Open once nothing ever calls Execute on it
 // again (#469).
 func (b *Breaker) Ready() bool {
-	return b.allowRequest()
+	_, admitted := b.Admit()
+	return admitted
 }
 
-func (b *Breaker) allowRequest() bool {
-	if b.config.Epoch != nil {
-		// Read outside the lock: it may take a moment.
-		if e := b.config.Epoch(); b.moveTo(e) {
-			return true
-		}
-	}
-
-	b.mu.Lock()
-	defer b.mu.Unlock()
-
+// allowLocked is the admission decision. An epoch that has moved on has
+// already closed the breaker (moveTo). Callers hold b.mu.
+func (b *Breaker) allowLocked() bool {
 	switch b.state {
 	case StateClosed:
 		return true

@@ -2,6 +2,7 @@ package netenv
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
@@ -107,8 +108,15 @@ func (m *Manager) loadRoots(prev *state) (pool *x509.CertPool, info []string, pr
 		paths = append(paths, filesIn(dir)...)
 	}
 
+	// The fingerprint is of the files' contents, not their size and time: a
+	// bundle swapped for another with both kept must not leave the old trust.
+	type bundle struct {
+		path string
+		data []byte
+		n    int
+	}
 	var fp strings.Builder
-	var files []string
+	var files []bundle
 	seen := map[string]bool{}
 	for _, p := range paths {
 		if seen[p] {
@@ -119,28 +127,23 @@ func (m *Manager) loadRoots(prev *state) (pool *x509.CertPool, info []string, pr
 		if err != nil || !st.Mode().IsRegular() || st.Size() > 10<<20 {
 			continue
 		}
-		fmt.Fprintf(&fp, "%s:%d:%d;", p, st.Size(), st.ModTime().UnixNano())
-		files = append(files, p)
+		data, err := os.ReadFile(p) // #nosec G304 G703 -- paths come from the operator's own environment
+		if err != nil {
+			continue
+		}
+		fmt.Fprintf(&fp, "%s:%x;", p, sha256.Sum256(data))
+		files = append(files, bundle{path: p, data: data})
 	}
 	// Unchanged files are not parsed again.
 	if prev != nil && prev.caPrint == fp.String() {
 		return prev.roots, prev.caInfo, prev.caPrint
 	}
-	type bundle struct {
-		path string
-		data []byte
-		n    int
-	}
 	var bundles []bundle
 	fromFiles := false // the system store itself could be read again
-	for _, p := range files {
-		data, err := os.ReadFile(p) // #nosec G304 G703 -- paths come from the operator's own environment
-		if err != nil {
-			continue
-		}
-		if n := countCertificates(data); n > 0 {
-			bundles = append(bundles, bundle{p, data, n})
-			fromFiles = fromFiles || system[p]
+	for _, b := range files {
+		if b.n = countCertificates(b.data); b.n > 0 {
+			bundles = append(bundles, b)
+			fromFiles = fromFiles || system[b.path]
 		}
 	}
 	// The store as it is now, where its files can be read. Otherwise the copy
